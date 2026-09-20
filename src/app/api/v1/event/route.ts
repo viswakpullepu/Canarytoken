@@ -5,8 +5,15 @@ export const dynamic = 'force-dynamic';
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
-    const { alert_id, details } = body;
+    let body: any;
+    try {
+      body = await request.json();
+    } catch {
+      const text = await request.text();
+      body = text ? JSON.parse(text) : {};
+    }
+
+    const { alert_id, details } = body || {};
 
     if (!alert_id || !details) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 });
