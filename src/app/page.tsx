@@ -15,7 +15,9 @@ export const dynamic = 'force-dynamic';
 
 export default function CanaryDashboard() {
   const { data: session, status } = useSession();
-  const userId = (session?.user as { id?: string } | undefined)?.id || null;
+  const sessionUser = session?.user as { id?: string; role?: string } | undefined;
+  const userId = sessionUser?.id || null;
+  const userRole = sessionUser?.role === 'admin' ? 'admin' : 'user';
   const [tempUsername, setTempUsername] = useState('');
   const [tempPassword, setTempPassword] = useState('');
   const [loginError, setLoginError] = useState('');
@@ -40,6 +42,15 @@ export default function CanaryDashboard() {
   const [editingStatus, setEditingStatus] = useState<'new' | 'investigating' | 'resolved'>('new');
   const [showSettings, setShowSettings] = useState(false);
   const [discordWebhook, setDiscordWebhook] = useState('');
+  const [showAdminPanel, setShowAdminPanel] = useState(false);
+  const [managedUsers, setManagedUsers] = useState<{ username: string; role: 'admin' | 'user'; created_at: string }[]>([]);
+  const [newUsername, setNewUsername] = useState('');
+  const [newUserPassword, setNewUserPassword] = useState('');
+  const [newUserRole, setNewUserRole] = useState<'user' | 'admin'>('user');
+  const [adminActionMsg, setAdminActionMsg] = useState('');
+  const [editingUser, setEditingUser] = useState<string | null>(null);
+  const [editUserPassword, setEditUserPassword] = useState('');
+  const [editUserRole, setEditUserRole] = useState<'user' | 'admin'>('user');
 
   const fetchSettings = useCallback(async () => {
     try {
@@ -87,6 +98,88 @@ export default function CanaryDashboard() {
       clearInterval(interval);
     };
   }, [userId, fetchAlerts, fetchSettings]);
+
+  const fetchUsers = useCallback(async () => {
+    if (userRole !== 'admin') return;
+    try {
+      const res = await fetch('/api/admin/users');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.users)) setManagedUsers(data.users);
+    } catch {
+      // Ignore transient fetch errors
+    }
+  }, [userRole]);
+
+  const handleAllotUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminActionMsg('');
+    try {
+      const res = await fetch('/api/admin/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: newUsername, password: newUserPassword, role: newUserRole }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAdminActionMsg(data.error || 'Failed to allot user.');
+        return;
+      }
+      setNewUsername('');
+      setNewUserPassword('');
+      setNewUserRole('user');
+      setAdminActionMsg(`User "${data.user.username}" allotted.`);
+      fetchUsers();
+    } catch {
+      setAdminActionMsg('Failed to allot user.');
+    }
+  };
+
+  const handleSaveUserEdit = async (username: string) => {
+    setAdminActionMsg('');
+    try {
+      const res = await fetch('/api/admin/users', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username,
+          password: editUserPassword || undefined,
+          role: editUserRole,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAdminActionMsg(data.error || 'Failed to update user.');
+        return;
+      }
+      setEditingUser(null);
+      setEditUserPassword('');
+      setAdminActionMsg(`Updated "${username}".`);
+      fetchUsers();
+    } catch {
+      setAdminActionMsg('Failed to update user.');
+    }
+  };
+
+  const handleDeleteUser = async (username: string) => {
+    setAdminActionMsg('');
+    try {
+      const res = await fetch('/api/admin/users', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAdminActionMsg(data.error || 'Failed to delete user.');
+        return;
+      }
+      setAdminActionMsg(`Removed "${username}".`);
+      fetchUsers();
+    } catch {
+      setAdminActionMsg('Failed to delete user.');
+    }
+  };
 
   const saveSettings = async () => {
     try {
@@ -345,7 +438,7 @@ export default function CanaryDashboard() {
             </div>
           </div>
           <h2 className="text-2xl font-bold text-center mb-2 font-mono glitch-hover">SYSTEM.ROOT_LOGIN</h2>
-          <p className="text-neutral-400 text-sm text-center mb-8">Sign in or register an operator workspace with a username and password.</p>
+          <p className="text-neutral-400 text-sm text-center mb-8">Authorized operator sign-in only. Accounts are provisioned by an administrator.</p>
 
           {loginError && (
             <div className="mb-4 p-3 bg-red-500/10 border border-red-500/40 text-red-400 text-xs font-mono text-center">
@@ -455,6 +548,141 @@ export default function CanaryDashboard() {
   return (
     <div className="min-h-screen bg-transparent text-[#0f0] font-mono selection:bg-green-500/30 overflow-hidden relative">
       <AnimatePresence>
+        {showAdminPanel && userRole === 'admin' && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          >
+            <motion.div
+              initial={{ scale: 0.95, y: 16 }}
+              animate={{ scale: 1, y: 0 }}
+              exit={{ scale: 0.95, y: 16 }}
+              className="bg-[#000500] border border-[#0f0]/40 w-full max-w-2xl p-6 relative overflow-hidden font-mono max-h-[85vh] flex flex-col"
+            >
+              <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-cyan-500 to-[#0f0]"></div>
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-xl font-bold text-[#0f0] uppercase tracking-widest">Admin Panel // Users</h3>
+                <button
+                  onClick={() => setShowAdminPanel(false)}
+                  className="px-3 py-1 text-xs font-bold text-neutral-400 hover:text-white border border-neutral-700 rounded"
+                >
+                  CLOSE
+                </button>
+              </div>
+
+              {adminActionMsg && (
+                <div className="mb-4 p-2.5 bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs">
+                  {adminActionMsg}
+                </div>
+              )}
+
+              <form onSubmit={handleAllotUser} className="grid grid-cols-1 sm:grid-cols-4 gap-2 mb-6 pb-6 border-b border-white/10">
+                <input
+                  type="text"
+                  required
+                  value={newUsername}
+                  onChange={(e) => setNewUsername(e.target.value)}
+                  placeholder="New username"
+                  className="bg-black/50 border border-white/15 rounded px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-[#0f0]"
+                />
+                <input
+                  type="password"
+                  required
+                  value={newUserPassword}
+                  onChange={(e) => setNewUserPassword(e.target.value)}
+                  placeholder="Password (min 4)"
+                  className="bg-black/50 border border-white/15 rounded px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-[#0f0]"
+                />
+                <select
+                  value={newUserRole}
+                  onChange={(e) => setNewUserRole(e.target.value as 'user' | 'admin')}
+                  className="bg-black/50 border border-white/15 rounded px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-[#0f0]"
+                >
+                  <option value="user">Role: User</option>
+                  <option value="admin">Role: Admin</option>
+                </select>
+                <button
+                  type="submit"
+                  className="bg-[#0f0] hover:bg-[#0c0] text-black font-bold text-xs py-2 px-3 rounded transition-colors uppercase"
+                >
+                  Allot User
+                </button>
+              </form>
+
+              <div className="overflow-y-auto space-y-2 pr-1 custom-scrollbar">
+                {managedUsers.map((u) => (
+                  <div key={u.username} className="bg-black/50 border border-white/10 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-bold text-white">{u.username}</span>
+                        <span className={`text-[10px] px-2 py-0.5 rounded border uppercase ${u.role === 'admin' ? 'bg-amber-500/10 border-amber-500/40 text-amber-300' : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300'}`}>
+                          {u.role}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-neutral-500 mt-0.5">Added {new Date(u.created_at).toLocaleDateString()}</p>
+                    </div>
+
+                    {editingUser === u.username ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="password"
+                          value={editUserPassword}
+                          onChange={(e) => setEditUserPassword(e.target.value)}
+                          placeholder="New password (optional)"
+                          className="bg-black border border-[#0f0]/40 px-2 py-1 text-xs text-white rounded w-40"
+                        />
+                        <select
+                          value={editUserRole}
+                          onChange={(e) => setEditUserRole(e.target.value as 'user' | 'admin')}
+                          className="bg-black border border-[#0f0]/40 px-2 py-1 text-xs text-white rounded"
+                        >
+                          <option value="user">user</option>
+                          <option value="admin">admin</option>
+                        </select>
+                        <button
+                          onClick={() => handleSaveUserEdit(u.username)}
+                          className="px-2.5 py-1 text-[10px] font-bold bg-[#0f0] text-black rounded"
+                        >
+                          SAVE
+                        </button>
+                        <button
+                          onClick={() => { setEditingUser(null); setEditUserPassword(''); }}
+                          className="px-2.5 py-1 text-[10px] text-neutral-400 border border-neutral-700 rounded"
+                        >
+                          CANCEL
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => {
+                            setEditingUser(u.username);
+                            setEditUserRole(u.role);
+                            setEditUserPassword('');
+                          }}
+                          className="px-2.5 py-1 text-[10px] text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/10 rounded"
+                        >
+                          EDIT
+                        </button>
+                        {u.username !== userId && (
+                          <button
+                            onClick={() => handleDeleteUser(u.username)}
+                            className="px-2.5 py-1 text-[10px] text-red-400 border border-red-500/30 hover:bg-red-500/10 rounded"
+                          >
+                            DELETE
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+
         {showSettings && (
           <motion.div
             initial={{ opacity: 0 }}
@@ -551,6 +779,18 @@ export default function CanaryDashboard() {
                   <span className="hidden sm:inline">Triggers</span>
                 </span>
               </motion.div>
+              {userRole === 'admin' && (
+                <button
+                  onClick={() => {
+                    setShowAdminPanel(true);
+                    setAdminActionMsg('');
+                    void fetchUsers();
+                  }}
+                  className="text-xs font-bold text-amber-300 bg-amber-500/10 border border-amber-500/30 hover:bg-amber-500/20 px-3 py-1.5 rounded-full transition-colors"
+                >
+                  Admin Panel
+                </button>
+              )}
               <button onClick={() => setShowSettings(true)} className="text-neutral-400 hover:text-white transition-colors" title="Settings">
                 <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
               </button>

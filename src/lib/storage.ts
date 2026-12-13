@@ -208,6 +208,7 @@ function initSQLiteAt(dbPath: string): SQLiteDb {
     CREATE TABLE IF NOT EXISTS users (
       username TEXT PRIMARY KEY,
       password_hash TEXT,
+      role TEXT DEFAULT 'user',
       created_at TEXT
     );
     CREATE TABLE IF NOT EXISTS settings (
@@ -233,6 +234,7 @@ function initSQLiteAt(dbPath: string): SQLiteDb {
   for (const col of ['user_id', 'location', 'token_name', 'memo', 'status', 'notes', 'details_json']) {
     addCol('alerts', col, 'TEXT');
   }
+  addCol('users', 'role', 'TEXT');
 
   return db;
 }
@@ -265,7 +267,7 @@ const globalStore = globalThis as unknown as {
   __memoryAlerts?: Map<string, Alert[]>;
   __memoryAlertLookup?: Map<string, string>;
   __memorySettings?: Map<string, Record<string, unknown>>;
-  __memoryUsers?: Map<string, { passwordHash: string; created_at: string }>;
+  __memoryUsers?: Map<string, { username: string; passwordHash: string; role: 'admin' | 'user'; created_at: string }>;
   __memoryRateLimits?: Map<string, { count: number; expiresAt: number }>;
 };
 
@@ -274,7 +276,7 @@ const memoryUserTokens: Map<string, Set<string>> = (globalStore.__memoryUserToke
 const memoryAlerts: Map<string, Alert[]> = (globalStore.__memoryAlerts ??= new Map());
 const memoryAlertLookup: Map<string, string> = (globalStore.__memoryAlertLookup ??= new Map());
 export const memorySettings: Map<string, Record<string, unknown>> = (globalStore.__memorySettings ??= new Map());
-export const memoryUsers: Map<string, { passwordHash: string; created_at: string }> =
+export const memoryUsers: Map<string, { username: string; passwordHash: string; role: 'admin' | 'user'; created_at: string }> =
   (globalStore.__memoryUsers ??= new Map());
 const memoryRateLimits: Map<string, { count: number; expiresAt: number }> =
   (globalStore.__memoryRateLimits ??= new Map());
@@ -877,13 +879,62 @@ export async function updateAlertDetails(
   return updatedAlert;
 }
 
-export async function getUserPasswordHash(username: string): Promise<string | null> {
+export type UserRecord = {
+  username: string;
+  passwordHash: string;
+  role: 'admin' | 'user';
+  created_at: string;
+};
+
+export type PublicUser = Omit<UserRecord, 'passwordHash'>;
+
+let usersResetChecked = false;
+
+export async function clearLegacyUsersOnce(): Promise<void> {
+  if (usersResetChecked) return;
+  usersResetChecked = true;
+
+  await runRedis(async (redis) => {
+    const migrated = await redis.get('auth:migrated_admin_v1');
+    if (migrated) return;
+    const oldKeys = await redis.keys('auth:user:*');
+    if (oldKeys.length > 0) {
+      await redis.del(...oldKeys);
+    }
+    await redis.del('auth:users');
+    await redis.set('auth:migrated_admin_v1', '1');
+  });
+
+  const db = getSQLiteDb();
+  if (db) {
+    try {
+      const migratedRow = db.prepare('SELECT settings_json FROM settings WHERE user_id = ?').get('__auth_migrated_v1');
+      if (!migratedRow) {
+        db.prepare('DELETE FROM users').run();
+        db.prepare('INSERT OR REPLACE INTO settings (user_id, settings_json) VALUES (?, ?)').run(
+          '__auth_migrated_v1',
+          JSON.stringify({ migrated: true })
+        );
+      }
+    } catch (err) {
+      console.error('SQLite user migration error:', err);
+    }
+  }
+}
+
+export async function getUserRecord(username: string): Promise<UserRecord | null> {
   const normalizedUsername = username.toLowerCase().trim();
   const redisRes = await runRedis(async (redis) => {
     const userStr = await redis.get(`auth:user:${normalizedUsername}`);
     if (!userStr) return null;
-    const user = JSON.parse(userStr) as { passwordHash?: string };
-    return user.passwordHash || null;
+    const user = JSON.parse(userStr) as Partial<UserRecord>;
+    if (!user.passwordHash) return null;
+    return {
+      username: normalizedUsername,
+      passwordHash: user.passwordHash,
+      role: user.role === 'admin' ? 'admin' : 'user',
+      created_at: user.created_at || new Date().toISOString(),
+    } as UserRecord;
   });
   if (redisRes.ok) {
     return redisRes.value ?? null;
@@ -892,37 +943,130 @@ export async function getUserPasswordHash(username: string): Promise<string | nu
   const db = getSQLiteDb();
   if (db) {
     try {
-      const row = db.prepare('SELECT password_hash FROM users WHERE username = ?').get(normalizedUsername);
-      if (row && typeof row.password_hash === 'string') return row.password_hash;
+      const row = db
+        .prepare('SELECT username, password_hash, role, created_at FROM users WHERE username = ?')
+        .get(normalizedUsername);
+      if (row && typeof row.password_hash === 'string') {
+        return {
+          username: normalizedUsername,
+          passwordHash: row.password_hash,
+          role: row.role === 'admin' ? 'admin' : 'user',
+          created_at: String(row.created_at || new Date().toISOString()),
+        };
+      }
       return null;
     } catch (err) {
       console.error('SQLite get user error:', err);
     }
   }
 
-  const memUser = memoryUsers.get(normalizedUsername);
-  return memUser ? memUser.passwordHash : null;
+  return memoryUsers.get(normalizedUsername) || null;
 }
 
-export async function setUserPasswordHash(username: string, passwordHash: string): Promise<void> {
+export async function getUserPasswordHash(username: string): Promise<string | null> {
+  const rec = await getUserRecord(username);
+  return rec ? rec.passwordHash : null;
+}
+
+export async function upsertUser(
+  username: string,
+  passwordHash: string,
+  role: 'admin' | 'user' = 'user'
+): Promise<PublicUser> {
   const normalizedUsername = username.toLowerCase().trim();
-  const userData = { passwordHash, created_at: new Date().toISOString() };
+  const existing = await getUserRecord(normalizedUsername);
+  const userData: UserRecord = {
+    username: normalizedUsername,
+    passwordHash,
+    role,
+    created_at: existing?.created_at || new Date().toISOString(),
+  };
   memoryUsers.set(normalizedUsername, userData);
 
   await runRedis(async (redis) => {
     await redis.set(`auth:user:${normalizedUsername}`, JSON.stringify(userData));
+    await redis.sadd('auth:users', normalizedUsername);
   });
 
   const db = getSQLiteDb();
   if (db) {
     try {
-      db.prepare('INSERT OR REPLACE INTO users (username, password_hash, created_at) VALUES (?, ?, ?)').run(
+      db.prepare('INSERT OR REPLACE INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)').run(
         normalizedUsername,
         passwordHash,
+        role,
         userData.created_at
       );
     } catch (err) {
       console.error('SQLite set user error:', err);
     }
   }
+
+  return { username: userData.username, role: userData.role, created_at: userData.created_at };
+}
+
+export async function setUserPasswordHash(username: string, passwordHash: string): Promise<void> {
+  await upsertUser(username, passwordHash, 'user');
+}
+
+export async function listUsers(): Promise<PublicUser[]> {
+  const redisRes = await runRedis(async (redis) => {
+    const names = await redis.smembers('auth:users');
+    const users: PublicUser[] = [];
+    for (const name of names) {
+      const userStr = await redis.get(`auth:user:${name}`);
+      if (userStr) {
+        const u = JSON.parse(userStr) as Partial<UserRecord>;
+        users.push({
+          username: name,
+          role: u.role === 'admin' ? 'admin' : 'user',
+          created_at: u.created_at || new Date().toISOString(),
+        });
+      }
+    }
+    return users.sort((a, b) => a.username.localeCompare(b.username));
+  });
+
+  if (redisRes.ok && redisRes.value) {
+    return redisRes.value;
+  }
+
+  const db = getSQLiteDb();
+  if (db) {
+    try {
+      const rows = db.prepare('SELECT username, role, created_at FROM users ORDER BY username ASC').all();
+      return rows.map((r) => ({
+        username: String(r.username),
+        role: r.role === 'admin' ? 'admin' : 'user',
+        created_at: String(r.created_at || ''),
+      }));
+    } catch (err) {
+      console.error('SQLite list users error:', err);
+    }
+  }
+
+  return Array.from(memoryUsers.values())
+    .map((u) => ({ username: u.username, role: u.role, created_at: u.created_at }))
+    .sort((a, b) => a.username.localeCompare(b.username));
+}
+
+export async function deleteUser(username: string): Promise<boolean> {
+  const normalizedUsername = username.toLowerCase().trim();
+  memoryUsers.delete(normalizedUsername);
+
+  await runRedis(async (redis) => {
+    await redis.del(`auth:user:${normalizedUsername}`);
+    await redis.srem('auth:users', normalizedUsername);
+  });
+
+  const db = getSQLiteDb();
+  if (db) {
+    try {
+      db.prepare('DELETE FROM users WHERE username = ?').run(normalizedUsername);
+    } catch (err) {
+      console.error('SQLite delete user error:', err);
+    }
+  }
+
+  return true;
 }
