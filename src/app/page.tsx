@@ -386,6 +386,18 @@ export default function CanaryDashboard() {
               </span>
             </motion.button>
           </form>
+          <p className="text-xs text-neutral-400 text-center mt-6">
+            If you want access to this tool, communicate with{' '}
+            <a
+              href="https://vishwak.tech"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-cyan-400 hover:text-cyan-300 transition-colors underline decoration-cyan-500/30 underline-offset-4 hover:decoration-cyan-400"
+            >
+              Vishwak Naidu
+            </a>
+            .
+          </p>
         </motion.div>
       </div>
     );
