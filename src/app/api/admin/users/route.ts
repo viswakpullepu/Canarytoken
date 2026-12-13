@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcrypt';
 import { getAdminUsername, getAuthenticatedUser } from '@/lib/auth';
-import { deleteUser, getUserRecord, listUsers, upsertUser } from '@/lib/storage';
+import { approveAccessRequest, deleteUser, getUserRecord, listAccessRequests, listUsers, updateAccessRequestStatus, upsertUser } from '@/lib/storage';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,8 +21,9 @@ export async function GET() {
     const auth = await requireAdmin();
     if (!auth.ok) return auth.response;
 
-    const users = await listUsers();
-    return NextResponse.json({ users });
+    const [users, requests] = await Promise.all([listUsers(), listAccessRequests()]);
+    const safeRequests = requests.map(({ passwordHash: _ph, ...rest }) => rest);
+    return NextResponse.json({ users, requests: safeRequests });
   } catch (err) {
     console.error('List users error:', err);
     return NextResponse.json({ error: 'Failed to load users' }, { status: 500 });
@@ -35,7 +36,20 @@ export async function POST(request: NextRequest) {
     if (!auth.ok) return auth.response;
 
     const body = await request.json().catch(() => null);
-    const username = typeof body?.username === 'string' ? body.username.toLowerCase().trim() : '';
+    if (typeof body?.approveRequestId === 'string' && body.approveRequestId.trim()) {
+      const approved = await approveAccessRequest(body.approveRequestId.trim());
+      if (!approved) {
+        return NextResponse.json({ error: 'Access request not found or missing credentials' }, { status: 404 });
+      }
+      return NextResponse.json({ success: true, user: approved }, { status: 201 });
+    }
+    if (typeof body?.rejectRequestId === 'string' && body.rejectRequestId.trim()) {
+      await updateAccessRequestStatus(body.rejectRequestId.trim(), 'rejected');
+      return NextResponse.json({ success: true });
+    }
+
+    const bodyUser = typeof body?.username === 'string' ? body.username.toLowerCase().trim() : '';
+    const username = bodyUser;
     const password = typeof body?.password === 'string' ? body.password : '';
     const role = body?.role === 'admin' ? 'admin' : 'user';
 
@@ -56,6 +70,9 @@ export async function POST(request: NextRequest) {
 
     const passwordHash = await bcrypt.hash(password, 10);
     const created = await upsertUser(username, passwordHash, role);
+    if (typeof body?.requestId === 'string' && body.requestId.trim()) {
+      await updateAccessRequestStatus(body.requestId.trim(), 'approved');
+    }
     return NextResponse.json({ success: true, user: created }, { status: 201 });
   } catch (err) {
     console.error('Create user error:', err);
@@ -69,7 +86,20 @@ export async function PATCH(request: NextRequest) {
     if (!auth.ok) return auth.response;
 
     const body = await request.json().catch(() => null);
-    const username = typeof body?.username === 'string' ? body.username.toLowerCase().trim() : '';
+    if (typeof body?.approveRequestId === 'string' && body.approveRequestId.trim()) {
+      const approved = await approveAccessRequest(body.approveRequestId.trim());
+      if (!approved) {
+        return NextResponse.json({ error: 'Access request not found or missing credentials' }, { status: 404 });
+      }
+      return NextResponse.json({ success: true, user: approved }, { status: 201 });
+    }
+    if (typeof body?.rejectRequestId === 'string' && body.rejectRequestId.trim()) {
+      await updateAccessRequestStatus(body.rejectRequestId.trim(), 'rejected');
+      return NextResponse.json({ success: true });
+    }
+
+    const bodyUser = typeof body?.username === 'string' ? body.username.toLowerCase().trim() : '';
+    const username = bodyUser;
     const password = typeof body?.password === 'string' ? body.password : '';
     const role = body?.role === 'admin' ? 'admin' : body?.role === 'user' ? 'user' : undefined;
 
@@ -100,7 +130,20 @@ export async function DELETE(request: NextRequest) {
     if (!auth.ok) return auth.response;
 
     const body = await request.json().catch(() => null);
-    const username = typeof body?.username === 'string' ? body.username.toLowerCase().trim() : '';
+    if (typeof body?.approveRequestId === 'string' && body.approveRequestId.trim()) {
+      const approved = await approveAccessRequest(body.approveRequestId.trim());
+      if (!approved) {
+        return NextResponse.json({ error: 'Access request not found or missing credentials' }, { status: 404 });
+      }
+      return NextResponse.json({ success: true, user: approved }, { status: 201 });
+    }
+    if (typeof body?.rejectRequestId === 'string' && body.rejectRequestId.trim()) {
+      await updateAccessRequestStatus(body.rejectRequestId.trim(), 'rejected');
+      return NextResponse.json({ success: true });
+    }
+
+    const bodyUser = typeof body?.username === 'string' ? body.username.toLowerCase().trim() : '';
+    const username = bodyUser;
 
     if (!username) {
       return NextResponse.json({ error: 'Username is required' }, { status: 400 });

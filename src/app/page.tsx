@@ -20,7 +20,9 @@ export default function CanaryDashboard() {
   const userRole = sessionUser?.role === 'admin' ? 'admin' : 'user';
   const [tempUsername, setTempUsername] = useState('');
   const [tempPassword, setTempPassword] = useState('');
+  const [tempEmail, setTempEmail] = useState('');
   const [loginError, setLoginError] = useState('');
+  const [accessRequestMsg, setAccessRequestMsg] = useState('');
   const [tokenName, setTokenName] = useState('');
   const [tokenMemo, setTokenMemo] = useState('');
   const [redirectUrl, setRedirectUrl] = useState('');
@@ -44,6 +46,7 @@ export default function CanaryDashboard() {
   const [discordWebhook, setDiscordWebhook] = useState('');
   const [showAdminPanel, setShowAdminPanel] = useState(false);
   const [managedUsers, setManagedUsers] = useState<{ username: string; role: 'admin' | 'user'; created_at: string }[]>([]);
+  const [accessRequests, setAccessRequests] = useState<{ id: string; username: string; reason: string; status: 'pending' | 'approved' | 'rejected'; requested_at: string }[]>([]);
   const [newUsername, setNewUsername] = useState('');
   const [newUserPassword, setNewUserPassword] = useState('');
   const [newUserRole, setNewUserRole] = useState<'user' | 'admin'>('user');
@@ -106,10 +109,31 @@ export default function CanaryDashboard() {
       if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data.users)) setManagedUsers(data.users);
+      if (Array.isArray(data.requests)) setAccessRequests(data.requests);
     } catch {
       // Ignore transient fetch errors
     }
   }, [userRole]);
+
+  const handleRequestAction = async (id: string, action: 'approve' | 'reject') => {
+    setAdminActionMsg('');
+    try {
+      const res = await fetch('/api/admin/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(action === 'approve' ? { approveRequestId: id } : { rejectRequestId: id }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAdminActionMsg(data.error || 'Action failed.');
+        return;
+      }
+      setAdminActionMsg(action === 'approve' ? `Approved "${data.user.username}".` : 'Request rejected.');
+      fetchUsers();
+    } catch {
+      setAdminActionMsg('Action failed.');
+    }
+  };
 
   const handleAllotUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -204,6 +228,7 @@ export default function CanaryDashboard() {
     if (!tempUsername.trim() || !tempPassword.trim()) return;
     setLoading(true);
     setLoginError('');
+    setAccessRequestMsg('');
     try {
       const res = await signIn('credentials', {
         username: tempUsername,
@@ -215,6 +240,39 @@ export default function CanaryDashboard() {
       }
     } catch {
       setLoginError('Authentication request failed.');
+    }
+    setLoading(false);
+  };
+
+  const handleRequestAccess = async () => {
+    if (!tempUsername.trim() || !tempPassword.trim()) {
+      setLoginError('Enter your desired username and password first.');
+      return;
+    }
+    setLoading(true);
+    setLoginError('');
+    setAccessRequestMsg('');
+    try {
+      const res = await fetch('/api/access-request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: tempUsername,
+          password: tempPassword,
+          reason: tempEmail.trim() ? `Email: ${tempEmail.trim()}` : undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setLoginError(data.error || 'Failed to submit access request.');
+      } else {
+        setAccessRequestMsg(`Access request sent for "${data.request.username}". Wait for admin approval.`);
+        setTempUsername('');
+        setTempPassword('');
+        setTempEmail('');
+      }
+    } catch {
+      setLoginError('Failed to submit access request.');
     }
     setLoading(false);
   };
@@ -445,6 +503,11 @@ export default function CanaryDashboard() {
               {loginError}
             </div>
           )}
+          {accessRequestMsg && (
+            <div className="mb-4 p-3 bg-emerald-500/10 border border-emerald-500/40 text-emerald-300 text-xs font-mono text-center">
+              {accessRequestMsg}
+            </div>
+          )}
 
           <form onSubmit={handleLogin} className="space-y-6">
             <div className="relative group">
@@ -462,6 +525,13 @@ export default function CanaryDashboard() {
                 value={tempPassword}
                 onChange={(e) => { setTempPassword(e.target.value); setLoginError(''); }}
                 placeholder="Password"
+                className="w-full bg-black/40 border border-white/10 rounded-xl px-5 py-4 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 text-white transition-all shadow-inner group-hover:border-white/20 mb-4"
+              />
+              <input
+                type="email"
+                value={tempEmail}
+                onChange={(e) => { setTempEmail(e.target.value); setLoginError(''); }}
+                placeholder="Email (for Request Access)"
                 className="w-full bg-black/40 border border-white/10 rounded-xl px-5 py-4 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 text-white transition-all shadow-inner group-hover:border-white/20"
               />
               <div className="absolute inset-0 border border-cyan-500/0 rounded-xl pointer-events-none group-focus-within:border-cyan-500/50 transition-colors duration-300"></div>
@@ -478,6 +548,14 @@ export default function CanaryDashboard() {
                 {loading ? 'Authenticating...' : 'Initialize Secure Session'}
               </span>
             </motion.button>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={handleRequestAccess}
+              className="w-full bg-cyan-500/10 border border-cyan-500/30 hover:bg-cyan-500/20 text-cyan-300 font-semibold py-3 px-4 rounded-xl text-xs tracking-wider font-mono uppercase transition-colors disabled:opacity-60"
+            >
+              Request Access
+            </button>
           </form>
           <p className="text-xs text-neutral-400 text-center mt-6">
             If you want access to this tool, communicate with{' '}
@@ -610,6 +688,39 @@ export default function CanaryDashboard() {
                   Allot User
                 </button>
               </form>
+
+              {accessRequests.some((r) => r.status === 'pending') && (
+                <div className="mb-5 pb-4 border-b border-white/10">
+                  <h4 className="text-xs font-bold text-amber-300 uppercase tracking-wider mb-2">Pending Access Requests</h4>
+                  <div className="space-y-2 max-h-36 overflow-y-auto pr-1 custom-scrollbar">
+                    {accessRequests
+                      .filter((r) => r.status === 'pending')
+                      .map((r) => (
+                        <div key={r.id} className="bg-amber-500/5 border border-amber-500/30 p-2.5 flex items-center justify-between gap-2">
+                          <div>
+                            <span className="text-xs font-bold text-white">{r.username}</span>
+                            {r.reason && <p className="text-[11px] text-cyan-300">{r.reason}</p>}
+                            <p className="text-[10px] text-neutral-400">{new Date(r.requested_at).toLocaleString()}</p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              onClick={() => handleRequestAction(r.id, 'approve')}
+                              className="px-2.5 py-1 text-[10px] font-bold bg-[#0f0] text-black rounded"
+                            >
+                              APPROVE
+                            </button>
+                            <button
+                              onClick={() => handleRequestAction(r.id, 'reject')}
+                              className="px-2.5 py-1 text-[10px] text-red-400 border border-red-500/30 rounded"
+                            >
+                              REJECT
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
 
               <div className="overflow-y-auto space-y-2 pr-1 custom-scrollbar">
                 {managedUsers.map((u) => (

@@ -215,6 +215,13 @@ function initSQLiteAt(dbPath: string): SQLiteDb {
       user_id TEXT PRIMARY KEY,
       settings_json TEXT
     );
+    CREATE TABLE IF NOT EXISTS access_requests (
+      id TEXT PRIMARY KEY,
+      username TEXT,
+      reason TEXT,
+      status TEXT,
+      requested_at TEXT
+    );
   `);
 
   const addCol = (table: string, col: string, type: string) => {
@@ -1069,4 +1076,144 @@ export async function deleteUser(username: string): Promise<boolean> {
   }
 
   return true;
+}
+
+export type AccessRequest = {
+  id: string;
+  username: string;
+  passwordHash?: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected';
+  requested_at: string;
+};
+
+const memoryAccessRequests: AccessRequest[] = [];
+
+export async function createAccessRequest(
+  username: string,
+  passwordHash: string,
+  reason: string
+): Promise<Omit<AccessRequest, 'passwordHash'>> {
+  const reqItem: AccessRequest = {
+    id: crypto.randomUUID(),
+    username: username.toLowerCase().trim(),
+    passwordHash,
+    reason: reason.trim().slice(0, 300),
+    status: 'pending',
+    requested_at: new Date().toISOString(),
+  };
+
+  memoryAccessRequests.unshift(reqItem);
+  if (memoryAccessRequests.length > 50) memoryAccessRequests.pop();
+
+  await runRedis(async (redis) => {
+    await redis.lpush('auth:access_requests', JSON.stringify(reqItem));
+    await redis.ltrim('auth:access_requests', 0, 49);
+  });
+
+  const db = getSQLiteDb();
+  if (db) {
+    try {
+      db.prepare(
+        'INSERT INTO access_requests (id, username, reason, status, requested_at) VALUES (?, ?, ?, ?, ?)'
+      ).run(
+        reqItem.id,
+        reqItem.username,
+        JSON.stringify({ reason: reqItem.reason, passwordHash }),
+        reqItem.status,
+        reqItem.requested_at
+      );
+    } catch (err) {
+      console.error('SQLite create access request error:', err);
+    }
+  }
+
+  return {
+    id: reqItem.id,
+    username: reqItem.username,
+    reason: reqItem.reason,
+    status: reqItem.status,
+    requested_at: reqItem.requested_at,
+  };
+}
+
+export async function listAccessRequests(): Promise<AccessRequest[]> {
+  const redisRes = await runRedis(async (redis) => {
+    const items = await redis.lrange('auth:access_requests', 0, 49);
+    return items.map((s) => JSON.parse(s) as AccessRequest);
+  });
+  if (redisRes.ok && redisRes.value) {
+    return redisRes.value;
+  }
+
+  const db = getSQLiteDb();
+  if (db) {
+    try {
+      const rows = db.prepare('SELECT * FROM access_requests ORDER BY requested_at DESC LIMIT 50').all();
+      return rows.map((r) => {
+        let reasonText = String(r.reason || '');
+        let passwordHash: string | undefined;
+        try {
+          const parsed = JSON.parse(reasonText) as { reason?: string; passwordHash?: string };
+          if (parsed && typeof parsed === 'object') {
+            reasonText = parsed.reason || '';
+            passwordHash = parsed.passwordHash;
+          }
+        } catch {
+          // Plain string reason
+        }
+        return {
+          id: String(r.id),
+          username: String(r.username),
+          passwordHash,
+          reason: reasonText,
+          status: (r.status as AccessRequest['status']) || 'pending',
+          requested_at: String(r.requested_at),
+        };
+      });
+    } catch (err) {
+      console.error('SQLite list access requests error:', err);
+    }
+  }
+
+  return memoryAccessRequests;
+}
+
+export async function approveAccessRequest(id: string): Promise<PublicUser | null> {
+  const all = await listAccessRequests();
+  const target = all.find((r) => r.id === id);
+  if (!target || !target.passwordHash) return null;
+
+  const created = await upsertUser(target.username, target.passwordHash, 'user');
+  await updateAccessRequestStatus(id, 'approved');
+  return created;
+}
+
+export async function updateAccessRequestStatus(
+  id: string,
+  status: 'approved' | 'rejected'
+): Promise<void> {
+  const mem = memoryAccessRequests.find((r) => r.id === id);
+  if (mem) mem.status = status;
+
+  await runRedis(async (redis) => {
+    const items = await redis.lrange('auth:access_requests', 0, 49);
+    for (let i = 0; i < items.length; i++) {
+      const parsed = JSON.parse(items[i]) as AccessRequest;
+      if (parsed.id === id) {
+        parsed.status = status;
+        await redis.lset('auth:access_requests', i, JSON.stringify(parsed));
+        break;
+      }
+    }
+  });
+
+  const db = getSQLiteDb();
+  if (db) {
+    try {
+      db.prepare('UPDATE access_requests SET status = ? WHERE id = ?').run(status, id);
+    } catch (err) {
+      console.error('SQLite update access request error:', err);
+    }
+  }
 }
