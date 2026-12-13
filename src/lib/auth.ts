@@ -23,7 +23,7 @@ export async function ensureAdminProvisioned(): Promise<void> {
   const adminUsername = getAdminUsername();
   const existing = await getUserRecord(adminUsername);
   if (!existing) {
-    const adminPassword = process.env.ADMIN_PASSWORD || 'Vishwak@Admin2026';
+    const adminPassword = process.env.ADMIN_PASSWORD || '0120';
     const passwordHash = await bcrypt.hash(adminPassword, 10);
     await upsertUser(adminUsername, passwordHash, 'admin');
   } else if (existing.role !== 'admin') {
