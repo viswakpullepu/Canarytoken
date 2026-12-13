@@ -1196,7 +1196,7 @@ export default function CanaryDashboard() {
         {/* Footer */}
         <footer className="w-full text-center py-6 mt-auto">
           <p className="text-xs sm:text-sm text-neutral-500 font-medium tracking-wide">
-            Made with <span className="text-rose-500 animate-pulse inline-block mx-0.5">❤️</span> by <a href="https://vishwak-naidu.vercel.app/" target="_blank" rel="noopener noreferrer" className="text-cyan-400 hover:text-cyan-300 transition-colors underline decoration-cyan-500/30 underline-offset-4 hover:decoration-cyan-400">Vishwak Naidu</a>
+            Made with <span className="text-rose-500 animate-pulse inline-block mx-0.5">❤️</span> by <a href="https://vishwak.tech" target="_blank" rel="noopener noreferrer" className="text-cyan-400 hover:text-cyan-300 transition-colors underline decoration-cyan-500/30 underline-offset-4 hover:decoration-cyan-400">Vishwak Naidu</a>
           </p>
         </footer>
       </div>
