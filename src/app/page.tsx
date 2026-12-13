@@ -1,12 +1,13 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { ShieldAlert, Plus, Copy, Check, Activity, Clock, Globe, Fingerprint, Zap, Radar, MapPin, Bot, Shield } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { motion, AnimatePresence } from 'framer-motion';
 import ThreatMap from './components/ThreatMap';
 import ThreatChart from './components/ThreatChart';
-import { Token, Alert } from '@/lib/storage';
+import { Alert } from '@/lib/storage';
+import { escapeHtml } from '@/lib/sanitize';
 
 import { signIn, signOut, useSession } from 'next-auth/react';
 
@@ -14,9 +15,10 @@ export const dynamic = 'force-dynamic';
 
 export default function CanaryDashboard() {
   const { data: session, status } = useSession();
-  const userId = (session?.user as any)?.id || null;
+  const userId = (session?.user as { id?: string } | undefined)?.id || null;
   const [tempUsername, setTempUsername] = useState('');
   const [tempPassword, setTempPassword] = useState('');
+  const [loginError, setLoginError] = useState('');
   const [tokenName, setTokenName] = useState('');
   const [tokenMemo, setTokenMemo] = useState('');
   const [redirectUrl, setRedirectUrl] = useState('');
@@ -25,6 +27,7 @@ export default function CanaryDashboard() {
   const [expiresInDays, setExpiresInDays] = useState<string>('');
   const [tokenTags, setTokenTags] = useState('');
   const [generatedUrl, setGeneratedUrl] = useState('');
+  const [generatedTokenName, setGeneratedTokenName] = useState('');
   const [copied, setCopied] = useState(false);
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [loading, setLoading] = useState(false);
@@ -34,92 +37,100 @@ export default function CanaryDashboard() {
   const [editingAlertId, setEditingAlertId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
   const [editingNotes, setEditingNotes] = useState('');
-  const [editingStatus, setEditingStatus] = useState<'new'|'investigating'|'resolved'>('new');
+  const [editingStatus, setEditingStatus] = useState<'new' | 'investigating' | 'resolved'>('new');
   const [showSettings, setShowSettings] = useState(false);
   const [discordWebhook, setDiscordWebhook] = useState('');
 
-
-
-
-  useEffect(() => {
-    if (!userId) return;
-    
-    fetchAlerts();
-    fetchSettings();
-    const interval = setInterval(() => {
-      fetchAlerts();
-      setPulse(true);
-      setTimeout(() => setPulse(false), 1000);
-    }, 5000);
-    return () => clearInterval(interval);
-  }, [userId]);
-
-  const fetchSettings = async () => {
+  const fetchSettings = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/settings', { headers: { 'x-user-id': userId } });
+      const res = await fetch('/api/admin/settings');
+      if (!res.ok) return;
       const data = await res.json();
       if (data.discord_webhook) setDiscordWebhook(data.discord_webhook);
-    } catch(e) {}
-  };
+    } catch {
+      // Ignore transient polling failures
+    }
+  }, []);
 
-  const saveSettings = async () => {
-    try {
-      await fetch('/api/admin/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-user-id': userId },
-        body: JSON.stringify({ discord_webhook: discordWebhook })
-      });
-      setShowSettings(false);
-    } catch(e) {}
-  };
-
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!tempUsername.trim() || !tempPassword.trim()) return;
-    setLoading(true);
-    await signIn('credentials', {
-      username: tempUsername,
-      password: tempPassword,
-      redirect: false
-    });
-    setLoading(false);
-  };
-
-  const fetchAlerts = async () => {
+  const fetchAlerts = useCallback(async () => {
     if (!userId) return;
     try {
-      const res = await fetch('/api/admin', {
-        headers: { 'x-user-id': userId }
-      });
+      const res = await fetch('/api/admin');
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       setAlerts(data);
     } catch (err) {
       console.error('Error fetching alerts:', err);
     }
+  }, [userId]);
+
+  useEffect(() => {
+    if (!userId) return;
+    let active = true;
+
+    const loadInitial = async () => {
+      await Promise.all([fetchAlerts(), fetchSettings()]);
+    };
+    void loadInitial();
+
+    const interval = setInterval(() => {
+      if (!active) return;
+      void fetchAlerts();
+      setPulse(true);
+      setTimeout(() => {
+        if (active) setPulse(false);
+      }, 1000);
+    }, 5000);
+
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [userId, fetchAlerts, fetchSettings]);
+
+  const saveSettings = async () => {
+    try {
+      const res = await fetch('/api/admin/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ discord_webhook: discordWebhook }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || 'Failed to save settings.');
+        return;
+      }
+      setShowSettings(false);
+    } catch {
+      alert('Failed to save settings.');
+    }
+  };
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tempUsername.trim() || !tempPassword.trim()) return;
+    setLoading(true);
+    setLoginError('');
+    try {
+      const res = await signIn('credentials', {
+        username: tempUsername,
+        password: tempPassword,
+        redirect: false,
+      });
+      if (res?.error) {
+        setLoginError(res.error);
+      }
+    } catch {
+      setLoginError('Authentication request failed.');
+    }
+    setLoading(false);
   };
 
   const handleLogout = () => {
     signOut({ redirect: false });
     setAlerts([]);
-  };
-
-
-  const handleRename = async (alertId: string, newName: string) => {
-    if (!newName.trim()) return;
-    try {
-      const res = await fetch('/api/admin/rename', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-user-id': userId || '' },
-        body: JSON.stringify({ alert_id: alertId, new_name: newName })
-      });
-      if (res.ok) {
-        setEditingAlertId(null);
-        fetchAlerts();
-      }
-    } catch (e) {
-      console.error('Failed to rename', e);
-    }
+    setGeneratedUrl('');
+    setGeneratedTokenName('');
   };
 
   const handleGenerateToken = async (e: React.FormEvent) => {
@@ -129,27 +140,30 @@ export default function CanaryDashboard() {
     setGeneratedUrl('');
 
     try {
+      const parsedDays = expiresInDays ? parseInt(expiresInDays, 10) : NaN;
+      const parsedMaxTriggers = maxTriggers ? parseInt(maxTriggers, 10) : NaN;
+
       const res = await fetch('/api/admin', {
         method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          'x-user-id': userId
-        },
-        body: JSON.stringify({ 
-          token_name: tokenName, 
-          memo: tokenMemo, 
-          redirect_url: redirectUrl, 
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token_name: tokenName,
+          memo: tokenMemo,
+          redirect_url: redirectUrl,
           payload_type: payloadType,
-          max_triggers: maxTriggers ? parseInt(maxTriggers) : undefined,
-          expires_at: expiresInDays ? new Date(Date.now() + parseInt(expiresInDays) * 24 * 60 * 60 * 1000).toISOString() : undefined,
-          tags: tokenTags.split(',').map(t => t.trim()).filter(Boolean)
+          max_triggers: !Number.isNaN(parsedMaxTriggers) ? parsedMaxTriggers : undefined,
+          expires_at: !Number.isNaN(parsedDays) && parsedDays > 0
+            ? new Date(Date.now() + parsedDays * 24 * 60 * 60 * 1000).toISOString()
+            : undefined,
+          tags: tokenTags.split(',').map((t) => t.trim()).filter(Boolean),
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      
+      if (!res.ok) throw new Error(data.error || 'Failed to generate token');
+
       const url = `${window.location.origin}/file/${data.id}`;
       setGeneratedUrl(url);
+      setGeneratedTokenName(data.token_name || tokenName.trim());
       setTokenName('');
       setTokenMemo('');
       setRedirectUrl('');
@@ -158,7 +172,7 @@ export default function CanaryDashboard() {
       setTokenTags('');
     } catch (err) {
       console.error('Error generating token:', err);
-      alert('Failed to generate token.');
+      alert((err as Error)?.message || 'Failed to generate token.');
     }
     setLoading(false);
   };
@@ -169,15 +183,63 @@ export default function CanaryDashboard() {
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const triggerBlobDownload = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', filename);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const downloadDecoy = async (
+    endpoint: string,
+    defaultBaseName: string,
+    extension: string,
+    errorLabel: string,
+    includeTokenName = true
+  ) => {
+    if (!generatedUrl) return;
+    try {
+      const tokenId = generatedUrl.split('/').pop();
+      const baseName = generatedTokenName || defaultBaseName;
+      const body: Record<string, unknown> = {
+        token_id: tokenId,
+        host: window.location.origin,
+      };
+      if (includeTokenName) {
+        body.token_name = baseName;
+      }
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || errorLabel);
+      }
+
+      const blob = await res.blob();
+      triggerBlobDownload(blob, `${baseName}${extension}`);
+    } catch (e) {
+      console.error(e);
+      alert((e as Error)?.message || errorLabel);
+    }
+  };
+
   const downloadCSV = () => {
     if (alerts.length === 0) return;
-    
+
     const headers = [
       'Timestamp', 'Token Name', 'Threat ID', 'Attacker IP', 'Location', 'User Agent',
-      'OS', 'Device Model', 'GPU', 'CPU Cores', 'RAM (GB)', 'Battery', 'Network'
+      'OS', 'Device Model', 'GPU', 'CPU Cores', 'RAM (GB)', 'Battery', 'Network',
     ];
-    
-    const rows = alerts.map(a => [
+
+    const rows = alerts.map((a) => [
       new Date(a.triggered_at).toISOString(),
       `"${(a.token_name || '').replace(/"/g, '""')}"`,
       a.threat_id || '',
@@ -190,27 +252,22 @@ export default function CanaryDashboard() {
       a.hardware_concurrency || '',
       a.device_memory || '',
       a.battery_level || '',
-      a.connection_type || ''
+      a.connection_type || '',
     ]);
-    
-    const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+
+    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `intrusion_logs_${new Date().getTime()}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    triggerBlobDownload(blob, `intrusion_logs_${Date.now()}.csv`);
   };
 
   const downloadReport = () => {
     if (alerts.length === 0) return;
-    
+
     let htmlContent = `
       <!DOCTYPE html>
       <html>
       <head>
+        <meta charset="UTF-8">
         <title>SYSTEM.ROOT // THREAT DOSSIER</title>
         <style>
           body { background-color: #050505; color: #0f0; font-family: monospace; padding: 40px; margin: 0; }
@@ -228,174 +285,46 @@ export default function CanaryDashboard() {
       <body>
         <div class="header">
           <h1>SYSTEM.ROOT // OFFLINE THREAT DOSSIER</h1>
-          <p>EXPORT TIMESTAMP: ${new Date().toISOString()}</p>
+          <p>EXPORT TIMESTAMP: ${escapeHtml(new Date().toISOString())}</p>
           <p>TOTAL THREATS LOGGED: ${alerts.length}</p>
         </div>
     `;
-    
-    alerts.forEach(a => {
+
+    alerts.forEach((a) => {
+      const safeImage = typeof a.camera_image === 'string' && a.camera_image.startsWith('data:image/')
+        ? escapeHtml(a.camera_image)
+        : '';
+
       htmlContent += `
         <div class="alert-card">
-          <h2>TARGET ID: ${a.threat_id || 'UNKNOWN'}</h2>
+          <h2>TARGET ID: ${escapeHtml(a.threat_id || 'UNKNOWN')}</h2>
           <table>
-            <tr><th>Timestamp</th><td>${new Date(a.triggered_at).toLocaleString()}</td></tr>
-            <tr><th>Token Name</th><td>${a.token_name || 'N/A'}</td></tr>
-            <tr><th>IP Address</th><td>${a.attacker_ip} ${a.local_ip ? `(LAN: ${a.local_ip})` : ''}</td></tr>
-            <tr><th>Location</th><td>${a.location || 'N/A'} ${a.exact_lat ? `[GPS: ${a.exact_lat}, ${a.exact_lon}]` : ''}</td></tr>
-            <tr><th>Device Info</th><td>${a.os_platform || ''} // ${a.device_model || ''}</td></tr>
-            <tr><th>Browser</th><td>${a.user_agent || ''}</td></tr>
-            <tr><th>GPU Render</th><td>${a.gpu_renderer || 'N/A'}</td></tr>
-            <tr><th>Open Ports</th><td>${a.open_ports ? a.open_ports.join(', ') : 'None detected'}</td></tr>
-            <tr><th>Apps Detected</th><td>${a.installed_apps ? a.installed_apps.join(', ') : 'None detected'}</td></tr>
+            <tr><th>Timestamp</th><td>${escapeHtml(new Date(a.triggered_at).toLocaleString())}</td></tr>
+            <tr><th>Token Name</th><td>${escapeHtml(a.token_name || 'N/A')}</td></tr>
+            <tr><th>IP Address</th><td>${escapeHtml(a.attacker_ip)} ${a.local_ip ? `(LAN: ${escapeHtml(a.local_ip)})` : ''}</td></tr>
+            <tr><th>Location</th><td>${escapeHtml(a.location || 'N/A')} ${a.exact_lat !== undefined && a.exact_lon !== undefined ? `[GPS: ${escapeHtml(a.exact_lat)}, ${escapeHtml(a.exact_lon)}]` : ''}</td></tr>
+            <tr><th>Device Info</th><td>${escapeHtml(a.os_platform || '')} // ${escapeHtml(a.device_model || '')}</td></tr>
+            <tr><th>Browser</th><td>${escapeHtml(a.user_agent || '')}</td></tr>
+            <tr><th>GPU Render</th><td>${escapeHtml(a.gpu_renderer || 'N/A')}</td></tr>
+            <tr><th>Open Ports</th><td>${a.open_ports ? escapeHtml(a.open_ports.join(', ')) : 'None detected'}</td></tr>
+            <tr><th>Apps Detected</th><td>${a.installed_apps ? escapeHtml(a.installed_apps.join(', ')) : 'None detected'}</td></tr>
+            ${a.captured_credentials ? `<tr><th>Credentials</th><td>${escapeHtml(a.captured_credentials)}</td></tr>` : ''}
+            ${a.notes ? `<tr><th>Notes</th><td>${escapeHtml(a.notes)}</td></tr>` : ''}
           </table>
-          ${a.camera_image ? `
+          ${safeImage ? `
             <div class="image-box">
               <div style="font-size: 10px; margin-bottom: 5px;">COVERT_CAPTURE.JPG</div>
-              <img src="${a.camera_image}" alt="Captured Target" />
+              <img src="${safeImage}" alt="Captured Target" />
             </div>
           ` : ''}
         </div>
       `;
     });
-    
-    htmlContent += `</body></html>`;
-    
+
+    htmlContent += '</body></html>';
+
     const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `threat_dossier_${new Date().getTime()}.html`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  const downloadDocx = async () => {
-    if (!generatedUrl) return;
-    try {
-      const tokenId = generatedUrl.split('/').pop();
-      const res = await fetch('/api/v1/generate-docx', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token_id: tokenId, host: window.location.origin, token_name: tokenName || 'confidential' })
-      });
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', `${tokenName || 'confidential_document'}.docx`);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-    } catch(e) {
-      console.error(e);
-      alert("Failed to generate DOCX");
-    }
-  };
-
-  const downloadPdf = async () => {
-    if (!generatedUrl) return;
-    try {
-      const tokenId = generatedUrl.split('/').pop();
-      const res = await fetch('/api/v1/generate-pdf', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token_id: tokenId, host: window.location.origin, token_name: tokenName || 'confidential' })
-      });
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', `${tokenName || 'confidential'}.pdf`);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-    } catch(e) {
-      console.error(e);
-      alert("Failed to generate PDF");
-    }
-  };
-
-  const downloadSql = async () => {
-    if (!generatedUrl) return;
-    try {
-      const tokenId = generatedUrl.split('/').pop();
-      const res = await fetch('/api/v1/generate-sql', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token_id: tokenId, host: window.location.origin, token_name: tokenName || 'production_backup' })
-      });
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', `${tokenName || 'production_backup'}.sql`);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-    } catch(e) {
-      console.error(e);
-      alert("Failed to generate SQL");
-    }
-  };
-
-  const downloadAws = async () => {
-    if (!generatedUrl) return;
-    try {
-      const tokenId = generatedUrl.split('/').pop();
-      const res = await fetch('/api/v1/generate-aws', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token_id: tokenId, host: window.location.origin })
-      });
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', 'credentials');
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-    } catch(e) {
-      console.error(e);
-      alert("Failed to generate AWS Decoy");
-    }
-  };
-
-  const downloadKubeconfig = async () => {
-    if (!generatedUrl) return;
-    try {
-      const tokenId = generatedUrl.split('/').pop();
-      const res = await fetch('/api/v1/generate-kubeconfig', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token_id: tokenId, host: window.location.origin, token_name: tokenName || 'kubeconfig' })
-      });
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', `${tokenName || 'kubeconfig'}.yaml`);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-    } catch(e) {
-      console.error(e);
-      alert("Failed to generate Kubeconfig Decoy");
-    }
-  };
-
-  const containerVariants = {
-    hidden: { opacity: 0 },
-    visible: {
-      opacity: 1,
-      transition: { staggerChildren: 0.1, delayChildren: 0.2 }
-    }
-  };
-
-  const itemVariants = {
-    hidden: { opacity: 0, y: 20 },
-    visible: { opacity: 1, y: 0, transition: { type: 'spring' as const, stiffness: 100, damping: 15 } }
+    triggerBlobDownload(blob, `threat_dossier_${Date.now()}.html`);
   };
 
   if (status === 'loading') {
@@ -405,7 +334,7 @@ export default function CanaryDashboard() {
   if (!userId) {
     return (
       <div className="min-h-screen bg-transparent text-[#0f0] flex items-center justify-center p-6 relative overflow-hidden">
-        <motion.div 
+        <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           className="bg-black/80 border border-[#0f0]/50 p-10 rounded-none shadow-[0_0_15px_rgba(0,255,0,0.2)] max-w-md w-full relative z-10"
@@ -416,15 +345,21 @@ export default function CanaryDashboard() {
             </div>
           </div>
           <h2 className="text-2xl font-bold text-center mb-2 font-mono glitch-hover">SYSTEM.ROOT_LOGIN</h2>
-          <p className="text-neutral-400 text-sm text-center mb-8">Enter a temporary username to create a private ephemeral session.</p>
-          
+          <p className="text-neutral-400 text-sm text-center mb-8">Sign in or register an operator workspace with a username and password.</p>
+
+          {loginError && (
+            <div className="mb-4 p-3 bg-red-500/10 border border-red-500/40 text-red-400 text-xs font-mono text-center">
+              {loginError}
+            </div>
+          )}
+
           <form onSubmit={handleLogin} className="space-y-6">
             <div className="relative group">
               <input
                 type="text"
                 required
                 value={tempUsername}
-                onChange={(e) => setTempUsername(e.target.value)}
+                onChange={(e) => { setTempUsername(e.target.value); setLoginError(''); }}
                 placeholder="Username"
                 className="w-full bg-black/40 border border-white/10 rounded-xl px-5 py-4 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 text-white transition-all shadow-inner group-hover:border-white/20 mb-4"
               />
@@ -432,7 +367,7 @@ export default function CanaryDashboard() {
                 type="password"
                 required
                 value={tempPassword}
-                onChange={(e) => setTempPassword(e.target.value)}
+                onChange={(e) => { setTempPassword(e.target.value); setLoginError(''); }}
                 placeholder="Password"
                 className="w-full bg-black/40 border border-white/10 rounded-xl px-5 py-4 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 text-white transition-all shadow-inner group-hover:border-white/20"
               />
@@ -442,11 +377,12 @@ export default function CanaryDashboard() {
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
               type="submit"
-              className="w-full relative overflow-hidden bg-white/5 border border-white/10 text-white font-bold py-4 px-4 rounded-xl transition-all duration-300 shadow-[0_0_20px_rgba(6,182,212,0.1)] hover:shadow-[0_0_40px_rgba(6,182,212,0.4)] group"
+              disabled={loading}
+              className="w-full relative overflow-hidden bg-white/5 border border-white/10 text-white font-bold py-4 px-4 rounded-xl transition-all duration-300 shadow-[0_0_20px_rgba(6,182,212,0.1)] hover:shadow-[0_0_40px_rgba(6,182,212,0.4)] group disabled:opacity-60"
             >
               <div className="absolute inset-0 w-full h-full bg-gradient-to-r from-cyan-600/30 to-indigo-600/30 opacity-0 group-hover:opacity-100 transition-opacity duration-300"></div>
               <span className="relative flex items-center justify-center gap-2 tracking-wide font-mono uppercase glitch-hover">
-                Initialize Secure Session
+                {loading ? 'Authenticating...' : 'Initialize Secure Session'}
               </span>
             </motion.button>
           </form>
@@ -458,39 +394,48 @@ export default function CanaryDashboard() {
   const isBot = (userAgent: string) => {
     if (!userAgent) return false;
     const ua = userAgent.toLowerCase();
-    return ua.includes('bot') || 
-           ua.includes('crawler') || 
-           ua.includes('spider') || 
-           ua.includes('facebookexternalhit') || 
-           ua.includes('whatsapp') || 
-           ua.includes('slack') ||
-           ua.includes('discord');
+    return ua.includes('bot') ||
+      ua.includes('crawler') ||
+      ua.includes('spider') ||
+      ua.includes('facebookexternalhit') ||
+      ua.includes('whatsapp') ||
+      ua.includes('slack') ||
+      ua.includes('discord');
   };
 
-  const filteredAlertsByBot = hideBots ? alerts.filter(a => !isBot(a.user_agent)) : alerts;
-  
-  // Extract all unique tags
-  const allTags = Array.from(new Set(alerts.flatMap(a => {
-    // If we have token tags attached to the token via lookup (not currently synced in UI but you could)
-    // For now, let's use the UI tags if they were returned. Note: Alert type doesn't have token tags directly,
-    // so we'd need to fetch tokens to map them, OR we just use a generic search. Let's do generic text search filter.
-    return [] as string[];
-  })));
+  const filteredAlertsByBot = hideBots ? alerts.filter((a) => !isBot(a.user_agent)) : alerts;
+  const allTags = Array.from(new Set(alerts.flatMap((a) => a.tags || [])));
 
-  const filteredAlerts = activeTagFilter ? filteredAlertsByBot.filter(a => a.token_name?.toLowerCase().includes(activeTagFilter.toLowerCase()) || a.memo?.toLowerCase().includes(activeTagFilter.toLowerCase())) : filteredAlertsByBot;
+  const filteredAlerts = activeTagFilter
+    ? filteredAlertsByBot.filter(
+        (a) =>
+          a.tags?.some((t) => t.toLowerCase() === activeTagFilter.toLowerCase()) ||
+          a.token_name?.toLowerCase().includes(activeTagFilter.toLowerCase()) ||
+          a.memo?.toLowerCase().includes(activeTagFilter.toLowerCase())
+      )
+    : filteredAlertsByBot;
 
-  const handleUpdateAlertState = async (alertId: string, status?: 'new'|'investigating'|'resolved', notes?: string) => {
+  const handleUpdateAlertState = async (
+    alertId: string,
+    statusVal?: 'new' | 'investigating' | 'resolved',
+    notes?: string,
+    newTokenName?: string
+  ) => {
     try {
       const res = await fetch(`/api/admin/alert/${alertId}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-user-id': userId || '' },
-        body: JSON.stringify({ status, notes })
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          status: statusVal,
+          notes,
+          token_name: newTokenName?.trim() || undefined,
+        }),
       });
       if (res.ok) {
         setEditingAlertId(null);
         fetchAlerts();
       }
-    } catch(e) {
+    } catch (e) {
       console.error(e);
     }
   };
@@ -499,13 +444,13 @@ export default function CanaryDashboard() {
     <div className="min-h-screen bg-transparent text-[#0f0] font-mono selection:bg-green-500/30 overflow-hidden relative">
       <AnimatePresence>
         {showSettings && (
-          <motion.div 
+          <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm"
           >
-            <motion.div 
+            <motion.div
               initial={{ scale: 0.9, y: 20 }}
               animate={{ scale: 1, y: 0 }}
               exit={{ scale: 0.9, y: 20 }}
@@ -513,7 +458,7 @@ export default function CanaryDashboard() {
             >
               <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-cyan-500 to-indigo-500"></div>
               <h3 className="text-xl font-bold text-[#0f0] mb-4 uppercase tracking-widest">System Settings</h3>
-              
+
               <div className="space-y-4">
                 <div>
                   <label className="text-xs font-semibold text-neutral-400 uppercase tracking-wider mb-2 block">Discord Webhook URL</label>
@@ -538,24 +483,24 @@ export default function CanaryDashboard() {
       </AnimatePresence>
 
       {/* Dynamic Animated Background Effects */}
-      <motion.div 
+      <motion.div
         animate={{ scale: [1, 1.1, 1], opacity: [0.1, 0.2, 0.1] }}
-        transition={{ duration: 10, repeat: Infinity, ease: "easeInOut" }}
+        transition={{ duration: 10, repeat: Infinity, ease: 'easeInOut' }}
         className="absolute top-[-20%] left-[-10%] w-[50%] h-[50%] bg-[#0f0]/10 rounded-full blur-[120px] pointer-events-none"
       />
-      <motion.div 
+      <motion.div
         animate={{ scale: [1, 1.2, 1], opacity: [0.1, 0.2, 0.1] }}
-        transition={{ duration: 15, repeat: Infinity, ease: "easeInOut", delay: 2 }}
+        transition={{ duration: 15, repeat: Infinity, ease: 'easeInOut', delay: 2 }}
         className="absolute bottom-[-20%] right-[-10%] w-[50%] h-[50%] bg-cyan-600/20 rounded-full blur-[120px] pointer-events-none"
       />
 
       <div className="max-w-7xl mx-auto p-4 sm:p-6 lg:p-12 relative z-10 flex flex-col min-h-screen">
         <div className="space-y-8 lg:space-y-10 flex-grow">
           {/* Header */}
-          <motion.header 
+          <motion.header
             initial={{ opacity: 0, y: -20 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.6, ease: "easeOut" }}
+            transition={{ duration: 0.6, ease: 'easeOut' }}
             className="flex flex-col md:flex-row md:items-center justify-between gap-6 pb-8 border-b border-white/5"
           >
             <div className="flex flex-col sm:flex-row sm:items-center gap-4">
@@ -580,18 +525,21 @@ export default function CanaryDashboard() {
                 </div>
               </div>
             </div>
-            
+
             <div className="flex items-center gap-4 self-start md:self-auto w-full md:w-auto">
-              <motion.div 
+              <motion.div
                 whileHover={{ scale: 1.05 }}
                 className="flex items-center gap-3 bg-white/5 backdrop-blur-md border border-white/5 px-4 py-2 rounded-full shadow-inner flex-1 md:flex-none justify-center"
               >
                 <Activity className="w-4 h-4 text-cyan-400" />
                 <span className="text-sm font-medium text-neutral-300">
-                  <span className="hidden sm:inline">Monitoring </span><span className="text-white font-bold">{alerts.length}</span> <span className="sm:hidden">Alerts</span><span className="hidden sm:inline">Triggers</span>
+                  <span className="hidden sm:inline">Monitoring </span>
+                  <span className="text-white font-bold">{filteredAlerts.length}</span>{' '}
+                  <span className="sm:hidden">Alerts</span>
+                  <span className="hidden sm:inline">Triggers</span>
                 </span>
               </motion.div>
-              <button onClick={() => setShowSettings(true)} className="text-neutral-400 hover:text-white transition-colors">
+              <button onClick={() => setShowSettings(true)} className="text-neutral-400 hover:text-white transition-colors" title="Settings">
                 <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
               </button>
               <button onClick={handleLogout} className="text-sm text-neutral-500 hover:text-white transition-colors">Logout</button>
@@ -599,12 +547,11 @@ export default function CanaryDashboard() {
           </motion.header>
 
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-8 lg:gap-10 pb-12">
-            
             {/* Token Generator Section */}
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0, x: -30 }}
               animate={{ opacity: 1, x: 0 }}
-              transition={{ duration: 0.6, delay: 0.2, ease: "easeOut" }}
+              transition={{ duration: 0.6, delay: 0.2, ease: 'easeOut' }}
               className="xl:col-span-4 space-y-6"
             >
               <div className="bg-white/[0.02] backdrop-blur-2xl border border-white/10 rounded-3xl p-6 sm:p-8 shadow-2xl relative overflow-hidden group hover:border-white/20 transition-colors duration-500">
@@ -640,7 +587,7 @@ export default function CanaryDashboard() {
                       className="w-full bg-black/40 border border-white/10 rounded-xl px-5 py-3.5 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 text-sm placeholder:text-neutral-600 transition-all shadow-inner text-white"
                     />
                   </div>
-                  
+
                   <div className="space-y-2">
                     <label className="text-xs font-semibold text-neutral-400 uppercase tracking-wider ml-1">Payload Type</label>
                     <select
@@ -648,17 +595,18 @@ export default function CanaryDashboard() {
                       onChange={(e) => setPayloadType(e.target.value as 'invisible' | 'redirect' | 'fake_login')}
                       className="w-full bg-black/40 border border-white/10 rounded-xl px-5 py-3.5 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 text-sm transition-all shadow-inner text-white appearance-none"
                     >
-                      <option value="invisible">Invisible Tracker (1x1 Pixel)</option>
+                      <option value="invisible">Invisible Tracker (1x1 Pixel / Decoy)</option>
                       <option value="redirect">Invisible Tracker + Redirect</option>
                       <option value="fake_login">Fake Corporate IT Login Portal</option>
                     </select>
                   </div>
-                  
+
                   {payloadType === 'redirect' && (
                     <div className="space-y-2">
                       <label className="text-xs font-semibold text-neutral-400 uppercase tracking-wider ml-1">Redirect URL</label>
                       <input
                         type="url"
+                        required
                         value={redirectUrl}
                         onChange={(e) => setRedirectUrl(e.target.value)}
                         placeholder="e.g., https://google.com"
@@ -701,7 +649,7 @@ export default function CanaryDashboard() {
                       className="w-full bg-black/40 border border-white/10 rounded-xl px-5 py-3.5 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 text-sm placeholder:text-neutral-600 transition-all shadow-inner text-white"
                     />
                   </div>
-                  
+
                   <motion.button
                     whileHover={{ scale: 1.02 }}
                     whileTap={{ scale: 0.98 }}
@@ -715,7 +663,7 @@ export default function CanaryDashboard() {
                         <span className="animate-pulse">Generating Payload...</span>
                       ) : (
                         <>
-                          <Plus className="w-5 h-5 text-cyan-400" /> 
+                          <Plus className="w-5 h-5 text-cyan-400" />
                           Create Canary URL
                         </>
                       )}
@@ -725,7 +673,7 @@ export default function CanaryDashboard() {
 
                 <AnimatePresence>
                   {generatedUrl && (
-                    <motion.div 
+                    <motion.div
                       initial={{ opacity: 0, height: 0, marginTop: 0 }}
                       animate={{ opacity: 1, height: 'auto', marginTop: 32 }}
                       exit={{ opacity: 0, height: 0, marginTop: 0 }}
@@ -754,19 +702,34 @@ export default function CanaryDashboard() {
                           </button>
                         </div>
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-4">
-                          <button onClick={downloadDocx} className="flex-1 bg-cyan-500/10 border border-cyan-500/30 hover:bg-cyan-500/20 text-cyan-400 font-medium py-2 rounded-lg text-xs transition-colors flex items-center justify-center gap-1.5 shadow-sm">
+                          <button
+                            onClick={() => downloadDecoy('/api/v1/generate-docx', 'confidential_document', '.docx', 'Failed to generate DOCX')}
+                            className="flex-1 bg-cyan-500/10 border border-cyan-500/30 hover:bg-cyan-500/20 text-cyan-400 font-medium py-2 rounded-lg text-xs transition-colors flex items-center justify-center gap-1.5 shadow-sm"
+                          >
                             <span className="font-bold">.DOCX</span> Decoy
                           </button>
-                          <button onClick={downloadPdf} className="flex-1 bg-red-500/10 border border-red-500/30 hover:bg-red-500/20 text-red-400 font-medium py-2 rounded-lg text-xs transition-colors flex items-center justify-center gap-1.5 shadow-sm">
+                          <button
+                            onClick={() => downloadDecoy('/api/v1/generate-pdf', 'confidential', '.pdf', 'Failed to generate PDF')}
+                            className="flex-1 bg-red-500/10 border border-red-500/30 hover:bg-red-500/20 text-red-400 font-medium py-2 rounded-lg text-xs transition-colors flex items-center justify-center gap-1.5 shadow-sm"
+                          >
                             <span className="font-bold">.PDF</span> Decoy
                           </button>
-                          <button onClick={downloadSql} className="flex-1 bg-blue-500/10 border border-blue-500/30 hover:bg-blue-500/20 text-blue-400 font-medium py-2 rounded-lg text-xs transition-colors flex items-center justify-center gap-1.5 shadow-sm">
+                          <button
+                            onClick={() => downloadDecoy('/api/v1/generate-sql', 'production_backup', '.sql', 'Failed to generate SQL')}
+                            className="flex-1 bg-blue-500/10 border border-blue-500/30 hover:bg-blue-500/20 text-blue-400 font-medium py-2 rounded-lg text-xs transition-colors flex items-center justify-center gap-1.5 shadow-sm"
+                          >
                             <span className="font-bold">.SQL</span> Dump
                           </button>
-                          <button onClick={downloadAws} className="flex-1 bg-orange-500/10 border border-orange-500/30 hover:bg-orange-500/20 text-orange-400 font-medium py-2 rounded-lg text-xs transition-colors flex items-center justify-center gap-1.5 shadow-sm">
+                          <button
+                            onClick={() => downloadDecoy('/api/v1/generate-aws', 'credentials', '', 'Failed to generate AWS Decoy', false)}
+                            className="flex-1 bg-orange-500/10 border border-orange-500/30 hover:bg-orange-500/20 text-orange-400 font-medium py-2 rounded-lg text-xs transition-colors flex items-center justify-center gap-1.5 shadow-sm"
+                          >
                             <span className="font-bold">AWS</span> Keys
                           </button>
-                          <button onClick={downloadKubeconfig} className="flex-1 bg-purple-500/10 border border-purple-500/30 hover:bg-purple-500/20 text-purple-400 font-medium py-2 rounded-lg text-xs transition-colors flex items-center justify-center gap-1.5 shadow-sm">
+                          <button
+                            onClick={() => downloadDecoy('/api/v1/generate-kubeconfig', 'kubeconfig', '.yaml', 'Failed to generate Kubeconfig Decoy')}
+                            className="flex-1 bg-purple-500/10 border border-purple-500/30 hover:bg-purple-500/20 text-purple-400 font-medium py-2 rounded-lg text-xs transition-colors flex items-center justify-center gap-1.5 shadow-sm"
+                          >
                             <span className="font-bold">Kube</span> Config
                           </button>
                         </div>
@@ -779,17 +742,17 @@ export default function CanaryDashboard() {
             </motion.div>
 
             {/* Incident Log Section */}
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0, x: 30 }}
               animate={{ opacity: 1, x: 0 }}
-              transition={{ duration: 0.6, delay: 0.4, ease: "easeOut" }}
+              transition={{ duration: 0.6, delay: 0.4, ease: 'easeOut' }}
               className="xl:col-span-8 flex flex-col"
             >
               <ThreatChart alerts={filteredAlerts} />
               <ThreatMap alerts={filteredAlerts} />
-              
+
               <div className="bg-black/80 border border-[#0f0]/30 rounded-none p-6 sm:p-8 shadow-[0_0_15px_rgba(0,255,0,0.1)] flex-1 flex flex-col relative min-h-[500px]">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-6 sm:mb-8 gap-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-4 gap-4">
                   <h2 className="text-xl sm:text-2xl font-bold text-white flex items-center gap-3">
                     <div className="bg-red-500/20 p-2 rounded-lg text-red-400 relative">
                       <ShieldAlert className="w-5 h-5 relative z-10" />
@@ -797,7 +760,7 @@ export default function CanaryDashboard() {
                     </div>
                     Intrusion Log
                   </h2>
-                  
+
                   {alerts.length > 0 && (
                     <div className="flex items-center gap-3 self-start sm:self-auto flex-wrap">
                       <button
@@ -806,21 +769,21 @@ export default function CanaryDashboard() {
                       >
                         {hideBots ? 'Bots Hidden' : 'Showing Bots'}
                       </button>
-                      <button 
+                      <button
                         onClick={downloadCSV}
                         className="flex items-center gap-1.5 text-[10px] sm:text-xs font-semibold text-cyan-400 bg-cyan-500/10 hover:bg-cyan-500/20 px-3 py-1.5 rounded-full border border-cyan-500/30 transition-colors"
                       >
                         <svg className="w-3 h-3 sm:w-3.5 sm:h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
                         Export CSV
                       </button>
-                      <button 
+                      <button
                         onClick={downloadReport}
                         className="flex items-center gap-1.5 text-[10px] sm:text-xs font-bold text-[#0f0] bg-[#0f0]/10 hover:bg-[#0f0]/20 px-3 py-1.5 rounded-full border border-[#0f0]/30 transition-colors glitch-hover"
                       >
                         <svg className="w-3 h-3 sm:w-3.5 sm:h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
                         Export Dossier (HTML)
                       </button>
-                      <motion.div 
+                      <motion.div
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
                         className="flex items-center gap-2 text-[10px] sm:text-xs font-medium text-neutral-400 bg-black/40 px-3 py-1.5 rounded-full border border-white/5"
@@ -830,10 +793,30 @@ export default function CanaryDashboard() {
                     </div>
                   )}
                 </div>
-                
+
+                {allTags.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 mb-6">
+                    <button
+                      onClick={() => setActiveTagFilter(null)}
+                      className={`text-[10px] px-2.5 py-1 rounded border transition-colors ${!activeTagFilter ? 'bg-[#0f0]/20 border-[#0f0] text-[#0f0]' : 'bg-black/40 border-white/10 text-neutral-400 hover:text-white'}`}
+                    >
+                      All
+                    </button>
+                    {allTags.map((tag) => (
+                      <button
+                        key={tag}
+                        onClick={() => setActiveTagFilter(activeTagFilter === tag ? null : tag)}
+                        className={`text-[10px] px-2.5 py-1 rounded border transition-colors ${activeTagFilter === tag ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300' : 'bg-black/40 border-white/10 text-neutral-400 hover:text-white'}`}
+                      >
+                        #{tag}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <div className="flex-1 overflow-y-auto max-h-[700px] pr-2 sm:pr-3 custom-scrollbar">
                   {filteredAlerts.length === 0 ? (
-                    <motion.div 
+                    <motion.div
                       initial={{ opacity: 0, scale: 0.9 }}
                       animate={{ opacity: 1, scale: 1 }}
                       transition={{ delay: 0.6 }}
@@ -854,7 +837,7 @@ export default function CanaryDashboard() {
                     <div className="relative pl-6 sm:pl-8 space-y-6 before:absolute before:top-4 before:bottom-0 before:left-[11px] sm:before:left-[15px] before:w-[2px] before:bg-gradient-to-b before:from-[#0f0]/60 before:to-transparent pt-2">
                       <AnimatePresence>
                         {filteredAlerts.map((alert, index) => (
-                          <motion.div 
+                          <motion.div
                             key={alert.id || index}
                             initial={{ opacity: 0, x: -20 }}
                             animate={{ opacity: 1, x: 0 }}
@@ -865,318 +848,339 @@ export default function CanaryDashboard() {
                             <div className="absolute left-[-29px] sm:left-[-37px] top-6 w-3 h-3 sm:w-4 sm:h-4 bg-[#001100] border-2 border-[#0f0] rounded-sm shadow-[0_0_10px_#0f0] z-10 flex items-center justify-center">
                               <div className="w-1 h-1 bg-[#0f0] rounded-sm animate-ping"></div>
                             </div>
-                            
+
                             {/* Connecting Line */}
                             <div className="absolute left-[-20px] sm:left-[-29px] top-[29px] sm:top-[31px] w-[20px] sm:w-[29px] h-[1px] bg-[#0f0]/40 z-0"></div>
 
                             {/* Card */}
                             <div className="bg-[#000500] border border-[#0f0]/30 hover:border-[#0f0] rounded-none p-4 sm:p-5 relative overflow-hidden group transition-colors duration-300 shadow-[0_0_15px_rgba(0,255,0,0.05)] font-mono ml-0">
-                            <div className="absolute top-0 left-0 w-1 h-full bg-gradient-to-b from-red-500 to-rose-700 opacity-80 group-hover:opacity-100 transition-opacity duration-300"></div>
-                            
-                            <div className="flex flex-col sm:flex-row sm:items-start justify-between mb-4 gap-3 pl-2 sm:pl-0">
-                              <div className="space-y-1">
-                                <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-                                  <span className="bg-red-500/10 text-red-400 text-[9px] sm:text-[10px] font-bold px-2 py-1 sm:px-2.5 sm:py-1 rounded-md border border-red-500/20 uppercase tracking-widest flex items-center gap-1.5">
-                                    <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse"></span>
-                                    Breach Detected
-                                  </span>
-                                  {alert.status === 'investigating' && (
-                                    <span className="bg-amber-500/10 text-amber-400 text-[9px] sm:text-[10px] font-bold px-2 py-1 sm:px-2.5 sm:py-1 rounded-md border border-amber-500/20 uppercase tracking-widest">
-                                      Investigating
+                              <div className="absolute top-0 left-0 w-1 h-full bg-gradient-to-b from-red-500 to-rose-700 opacity-80 group-hover:opacity-100 transition-opacity duration-300"></div>
+
+                              <div className="flex flex-col sm:flex-row sm:items-start justify-between mb-4 gap-3 pl-2 sm:pl-0">
+                                <div className="space-y-1">
+                                  <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                                    <span className="bg-red-500/10 text-red-400 text-[9px] sm:text-[10px] font-bold px-2 py-1 sm:px-2.5 sm:py-1 rounded-md border border-red-500/20 uppercase tracking-widest flex items-center gap-1.5">
+                                      <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse"></span>
+                                      Breach Detected
                                     </span>
-                                  )}
-                                  {alert.status === 'resolved' && (
-                                    <span className="bg-emerald-500/10 text-emerald-400 text-[9px] sm:text-[10px] font-bold px-2 py-1 sm:px-2.5 sm:py-1 rounded-md border border-emerald-500/20 uppercase tracking-widest">
-                                      Resolved
-                                    </span>
-                                  )}
-                                  <span className="text-xs sm:text-sm text-neutral-400 flex items-center gap-1.5 font-medium">
-                                    <Clock className="w-3.5 h-3.5" />
-                                    {formatDistanceToNow(new Date(alert.triggered_at), { addSuffix: true })}
-                                  </span>
-                                </div>
-                                {editingAlertId === alert.id ? (
-                                  <div className="flex flex-col gap-2 mt-2 w-full max-w-md">
-                                    <input 
-                                      type="text" 
-                                      value={editingName} 
-                                      onChange={(e) => setEditingName(e.target.value)}
-                                      className="bg-black/50 border border-[#0f0]/50 text-[#0f0] px-2 py-1 text-sm font-mono focus:outline-none"
-                                      placeholder="Token Name"
-                                    />
-                                    <select 
-                                      value={editingStatus}
-                                      onChange={(e) => setEditingStatus(e.target.value as any)}
-                                      className="bg-black/50 border border-[#0f0]/50 text-[#0f0] px-2 py-1 text-sm font-mono focus:outline-none"
-                                    >
-                                      <option value="new">Status: New</option>
-                                      <option value="investigating">Status: Investigating</option>
-                                      <option value="resolved">Status: Resolved</option>
-                                    </select>
-                                    <textarea 
-                                      value={editingNotes}
-                                      onChange={(e) => setEditingNotes(e.target.value)}
-                                      className="bg-black/50 border border-[#0f0]/50 text-[#0f0] px-2 py-1 text-sm font-mono focus:outline-none h-16"
-                                      placeholder="Investigator Notes"
-                                    />
-                                    <div className="flex gap-2">
-                                      <button onClick={() => {
-                                        if (editingName !== alert.token_name) handleRename(alert.id, editingName);
-                                        handleUpdateAlertState(alert.id, editingStatus, editingNotes);
-                                      }} className="text-[#0f0] hover:text-white px-2 text-xs border border-[#0f0]/30 flex-1 py-1">SAVE</button>
-                                      <button onClick={() => setEditingAlertId(null)} className="text-red-500 hover:text-red-400 px-2 text-xs border border-red-500/30 flex-1 py-1">CANCEL</button>
-                                    </div>
-                                  </div>
-                                ) : (
-                                  <div className="flex flex-col mt-2 group/edit">
-                                    <div className="flex items-center gap-3">
-                                      <h3 className="text-lg sm:text-xl font-bold text-[#0f0] drop-shadow-sm truncate max-w-[250px] sm:max-w-md cursor-pointer" onClick={() => { setEditingAlertId(alert.id); setEditingName(alert.token_name || ''); setEditingStatus(alert.status || 'new'); setEditingNotes(alert.notes || ''); }}>
-                                        {alert.token_name || 'Unknown Token'}
-                                      </h3>
-                                      <button 
-                                        onClick={() => { setEditingAlertId(alert.id); setEditingName(alert.token_name || ''); setEditingStatus(alert.status || 'new'); setEditingNotes(alert.notes || ''); }}
-                                        className="opacity-0 group-hover/edit:opacity-100 transition-opacity text-[#0f0]/50 hover:text-[#0f0]"
-                                        title="Edit Log"
-                                      >
-                                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
-                                      </button>
-                                    </div>
-                                    {alert.notes && (
-                                      <p className="text-xs text-amber-200 mt-1 italic max-w-lg break-words">Notes: {alert.notes}</p>
+                                    {alert.status === 'investigating' && (
+                                      <span className="bg-amber-500/10 text-amber-400 text-[9px] sm:text-[10px] font-bold px-2 py-1 sm:px-2.5 sm:py-1 rounded-md border border-amber-500/20 uppercase tracking-widest">
+                                        Investigating
+                                      </span>
                                     )}
-                                  </div>
-                                )}
-                                {alert.threat_id && (
-                                  <div className="flex items-center gap-2 mt-1">
-                                    <span className="text-[10px] sm:text-[11px] font-mono text-fuchsia-400 bg-fuchsia-500/10 px-2 py-0.5 rounded border border-fuchsia-500/20" title="Cryptographic Hardware Hash">
-                                      Threat ID: {alert.threat_id}
+                                    {alert.status === 'resolved' && (
+                                      <span className="bg-emerald-500/10 text-emerald-400 text-[9px] sm:text-[10px] font-bold px-2 py-1 sm:px-2.5 sm:py-1 rounded-md border border-emerald-500/20 uppercase tracking-widest">
+                                        Resolved
+                                      </span>
+                                    )}
+                                    <span className="text-xs sm:text-sm text-neutral-400 flex items-center gap-1.5 font-medium">
+                                      <Clock className="w-3.5 h-3.5" />
+                                      {formatDistanceToNow(new Date(alert.triggered_at), { addSuffix: true })}
                                     </span>
                                   </div>
-                                )}
+                                  {editingAlertId === alert.id ? (
+                                    <div className="flex flex-col gap-2 mt-2 w-full max-w-md">
+                                      <input
+                                        type="text"
+                                        value={editingName}
+                                        onChange={(e) => setEditingName(e.target.value)}
+                                        className="bg-black/50 border border-[#0f0]/50 text-[#0f0] px-2 py-1 text-sm font-mono focus:outline-none"
+                                        placeholder="Token Name"
+                                      />
+                                      <select
+                                        value={editingStatus}
+                                        onChange={(e) => setEditingStatus(e.target.value as 'new' | 'investigating' | 'resolved')}
+                                        className="bg-black/50 border border-[#0f0]/50 text-[#0f0] px-2 py-1 text-sm font-mono focus:outline-none"
+                                      >
+                                        <option value="new">Status: New</option>
+                                        <option value="investigating">Status: Investigating</option>
+                                        <option value="resolved">Status: Resolved</option>
+                                      </select>
+                                      <textarea
+                                        value={editingNotes}
+                                        onChange={(e) => setEditingNotes(e.target.value)}
+                                        className="bg-black/50 border border-[#0f0]/50 text-[#0f0] px-2 py-1 text-sm font-mono focus:outline-none h-16"
+                                        placeholder="Investigator Notes"
+                                      />
+                                      <div className="flex gap-2">
+                                        <button
+                                          onClick={() => handleUpdateAlertState(alert.id, editingStatus, editingNotes, editingName)}
+                                          className="text-[#0f0] hover:text-white px-2 text-xs border border-[#0f0]/30 flex-1 py-1"
+                                        >
+                                          SAVE
+                                        </button>
+                                        <button
+                                          onClick={() => setEditingAlertId(null)}
+                                          className="text-red-500 hover:text-red-400 px-2 text-xs border border-red-500/30 flex-1 py-1"
+                                        >
+                                          CANCEL
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div className="flex flex-col mt-2 group/edit">
+                                      <div className="flex items-center gap-3">
+                                        <h3
+                                          className="text-lg sm:text-xl font-bold text-[#0f0] drop-shadow-sm truncate max-w-[250px] sm:max-w-md cursor-pointer"
+                                          onClick={() => {
+                                            setEditingAlertId(alert.id);
+                                            setEditingName(alert.token_name || '');
+                                            setEditingStatus(alert.status || 'new');
+                                            setEditingNotes(alert.notes || '');
+                                          }}
+                                        >
+                                          {alert.token_name || 'Unknown Token'}
+                                        </h3>
+                                        <button
+                                          onClick={() => {
+                                            setEditingAlertId(alert.id);
+                                            setEditingName(alert.token_name || '');
+                                            setEditingStatus(alert.status || 'new');
+                                            setEditingNotes(alert.notes || '');
+                                          }}
+                                          className="opacity-0 group-hover/edit:opacity-100 transition-opacity text-[#0f0]/50 hover:text-[#0f0]"
+                                          title="Edit Log"
+                                        >
+                                          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
+                                        </button>
+                                      </div>
+                                      {alert.notes && (
+                                        <p className="text-xs text-amber-200 mt-1 italic max-w-lg break-words">Notes: {alert.notes}</p>
+                                      )}
+                                    </div>
+                                  )}
+                                  {alert.threat_id && (
+                                    <div className="flex items-center gap-2 mt-1">
+                                      <span className="text-[10px] sm:text-[11px] font-mono text-fuchsia-400 bg-fuchsia-500/10 px-2 py-0.5 rounded border border-fuchsia-500/20" title="Cryptographic Hardware Hash">
+                                        Threat ID: {alert.threat_id}
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
                               </div>
-                            </div>
 
-                            {alert.memo && (
-                              <div className="mb-4 sm:mb-5 bg-[#001100] border border-[#0f0]/20 rounded-none p-3 inline-block max-w-full">
-                                <p className="text-[11px] sm:text-xs text-neutral-400 flex items-start sm:items-center gap-2">
-                                  <span className="w-1 h-4 bg-indigo-500/50 rounded-full mt-0.5 sm:mt-0 flex-shrink-0"></span>
-                                  <span className="break-words">Target Context: <span className="text-neutral-200">{alert.memo}</span></span>
-                                </p>
-                              </div>
-                            )}
-
-                            {alert.captured_credentials && (
-                              <div className="mb-4 sm:mb-5 bg-rose-500/10 border border-rose-500/30 rounded-lg p-4 max-w-full relative overflow-hidden">
-                                <div className="absolute top-0 right-0 p-2">
-                                  <span className="flex h-3 w-3 relative">
-                                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
-                                    <span className="relative inline-flex rounded-full h-3 w-3 bg-rose-500"></span>
-                                  </span>
-                                </div>
-                                <h4 className="text-rose-400 font-bold text-xs uppercase tracking-wider mb-2">Captured Credentials</h4>
-                                <code className="text-white bg-black/50 p-2 rounded block font-mono text-xs break-words">
-                                  {alert.captured_credentials}
-                                </code>
-                              </div>
-                            )}
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4">
-                              <div className="bg-[#000a00] rounded-none p-3 sm:p-4 border border-[#0f0]/20 shadow-inner flex items-start gap-3 group/item hover:bg-[#001a00] transition-colors">
-                                <div className="p-2 bg-rose-500/10 rounded-lg text-rose-400 flex-shrink-0">
-                                  <Globe className="w-4 h-4" />
-                                </div>
-                                <div>
-                                  <p className="text-[10px] text-cyan-500/50 uppercase tracking-wider font-semibold mb-0.5">IP / Location</p>
-                                  <p className="text-xs font-mono text-cyan-400 font-semibold">{alert.attacker_ip}</p>
-                                  {alert.local_ip && <p className="text-[10px] font-mono text-rose-400 font-semibold mt-0.5">LAN: {alert.local_ip}</p>}
-                                  <p className="text-[11px] text-neutral-400 mt-0.5 truncate">{alert.location}</p>
-                                </div>
-                              </div>
-                              <div className="bg-[#000a00] rounded-none p-3 sm:p-4 border border-[#0f0]/20 shadow-inner flex flex-col gap-2 group/item hover:bg-[#001a00] transition-colors">
-                                <div className="flex items-start gap-3">
-                                  <div className="p-2 bg-amber-500/10 rounded-lg text-amber-400 flex-shrink-0">
-                                    <MapPin className="w-4 h-4" />
-                                  </div>
-                                  <div className="min-w-0 flex-1">
-                                    <p className="text-[9px] sm:text-[10px] text-neutral-500 font-bold uppercase tracking-wider mb-1">Location</p>
-                                    <p className="text-[11px] sm:text-xs font-medium text-amber-200 break-words leading-relaxed" title={alert.location}>
-                                      {alert.location}
-                                    </p>
-                                  </div>
-                                </div>
-                                {(alert.location.includes('(') || (alert.exact_lat && alert.exact_lon)) && (
-                                  <a 
-                                    href={`https://www.google.com/maps/search/?api=1&query=${(alert.exact_lat && alert.exact_lon) ? `${alert.exact_lat},${alert.exact_lon}` : encodeURIComponent(alert.location.match(/\(([^)]+)\)/)?.[1] || alert.location)}`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className={`mt-1 flex items-center justify-center gap-1.5 w-full text-[10px] font-bold py-1.5 px-2 rounded-lg transition-colors border ${(alert.exact_lat && alert.exact_lon) ? 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border-emerald-500/20' : 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border-amber-500/20'}`}
-                                  >
-                                    <MapPin className="w-3 h-3" /> {(alert.exact_lat && alert.exact_lon) ? 'Precise GPS Map' : 'Approximate IP Map'}
-                                  </a>
-                                )}
-                              </div>
-                              <div className="bg-[#000a00] rounded-none p-3 sm:p-4 border border-[#0f0]/20 shadow-inner flex items-start gap-3 group/item hover:bg-[#001a00] transition-colors sm:col-span-2 md:col-span-1">
-                                <div className="p-2 bg-indigo-500/10 rounded-lg text-indigo-400 flex-shrink-0">
-                                  <Fingerprint className="w-4 h-4" />
-                                </div>
-                                <div className="min-w-0 w-full">
-                                  <p className="text-[9px] sm:text-[10px] text-neutral-500 font-bold uppercase tracking-wider mb-1">Device / User Agent</p>
-                                  <p className="text-[10px] sm:text-xs font-mono text-neutral-300 break-words line-clamp-2 leading-relaxed" title={alert.user_agent}>
-                                    {alert.user_agent}
+                              {alert.memo && (
+                                <div className="mb-4 sm:mb-5 bg-[#001100] border border-[#0f0]/20 rounded-none p-3 inline-block max-w-full">
+                                  <p className="text-[11px] sm:text-xs text-neutral-400 flex items-start sm:items-center gap-2">
+                                    <span className="w-1 h-4 bg-indigo-500/50 rounded-full mt-0.5 sm:mt-0 flex-shrink-0"></span>
+                                    <span className="break-words">Target Context: <span className="text-neutral-200">{alert.memo}</span></span>
                                   </p>
                                 </div>
-                              </div>
-                            </div>
+                              )}
 
-                            {/* Aggressive Telemetry Row 1 */}
-                            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
-                              {alert.referrer && (
-                                <div className="bg-neutral-900/60 rounded-xl p-3 border border-indigo-500/20 shadow-inner flex flex-col gap-1">
-                                  <p className="text-[9px] text-indigo-400 font-bold uppercase tracking-wider">Arrived From (Referrer)</p>
-                                  <p className="text-xs font-mono text-indigo-200 break-words line-clamp-2">{alert.referrer}</p>
+                              {alert.captured_credentials && (
+                                <div className="mb-4 sm:mb-5 bg-rose-500/10 border border-rose-500/30 rounded-lg p-4 max-w-full relative overflow-hidden">
+                                  <div className="absolute top-0 right-0 p-2">
+                                    <span className="flex h-3 w-3 relative">
+                                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
+                                      <span className="relative inline-flex rounded-full h-3 w-3 bg-rose-500"></span>
+                                    </span>
+                                  </div>
+                                  <h4 className="text-rose-400 font-bold text-xs uppercase tracking-wider mb-2">Captured Credentials</h4>
+                                  <code className="text-white bg-black/50 p-2 rounded block font-mono text-xs break-words">
+                                    {alert.captured_credentials}
+                                  </code>
                                 </div>
                               )}
-                              {alert.dwell_time_ms !== undefined && (
-                                <div className="bg-neutral-900/60 rounded-xl p-3 border border-fuchsia-500/20 shadow-inner flex flex-col gap-1">
-                                  <p className="text-[9px] text-fuchsia-400 font-bold uppercase tracking-wider">Time Spent Looking At Trap</p>
-                                  <p className="text-sm font-mono text-fuchsia-200 font-bold">{(alert.dwell_time_ms / 1000).toFixed(1)} seconds</p>
-                                </div>
-                              )}
-                              {alert.is_sandbox_bot && (
-                                <div className="bg-rose-900/40 rounded-xl p-3 border border-rose-500/50 shadow-inner flex flex-col gap-1 sm:col-span-2">
-                                  <p className="text-[9px] text-rose-400 font-bold uppercase tracking-wider flex items-center gap-1.5"><Bot className="w-3 h-3" /> Sandbox / Bot Detected</p>
-                                  <p className="text-xs font-mono text-rose-200 font-bold">Automated Malware Analysis or Scraper Detected</p>
-                                </div>
-                              )}
-                            </div>
 
-                            {/* Extreme Silent Telemetry */}
-                            {((alert.open_ports && alert.open_ports.length > 0) || (alert.installed_apps && alert.installed_apps.length > 0) || alert.has_adblocker) && (
-                               <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
-                                {(alert.open_ports && alert.open_ports.length > 0) && (
-                                  <div className="bg-neutral-900/60 rounded-xl p-3 border border-emerald-500/20 shadow-inner flex flex-col gap-2">
-                                    <p className="text-[9px] text-emerald-400 font-bold uppercase tracking-wider">Local Ports Open</p>
-                                    <div className="flex flex-wrap gap-2">
-                                      {alert.open_ports.map((port, i) => (
-                                        <span key={i} className="bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 px-2 py-1 rounded text-[10px] font-mono font-bold">
-                                          Port {port} {port === '3306' ? '(MySQL)' : port === '8080' ? '(Web Dev)' : port === '27017' ? '(MongoDB)' : port === '6379' ? '(Redis)' : ''}
-                                        </span>
-                                      ))}
+                              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4">
+                                <div className="bg-[#000a00] rounded-none p-3 sm:p-4 border border-[#0f0]/20 shadow-inner flex items-start gap-3 group/item hover:bg-[#001a00] transition-colors">
+                                  <div className="p-2 bg-rose-500/10 rounded-lg text-rose-400 flex-shrink-0">
+                                    <Globe className="w-4 h-4" />
+                                  </div>
+                                  <div>
+                                    <p className="text-[10px] text-cyan-500/50 uppercase tracking-wider font-semibold mb-0.5">IP / Location</p>
+                                    <p className="text-xs font-mono text-cyan-400 font-semibold">{alert.attacker_ip}</p>
+                                    {alert.local_ip && <p className="text-[10px] font-mono text-rose-400 font-semibold mt-0.5">LAN: {alert.local_ip}</p>}
+                                    <p className="text-[11px] text-neutral-400 mt-0.5 truncate">{alert.location}</p>
+                                  </div>
+                                </div>
+                                <div className="bg-[#000a00] rounded-none p-3 sm:p-4 border border-[#0f0]/20 shadow-inner flex flex-col gap-2 group/item hover:bg-[#001a00] transition-colors">
+                                  <div className="flex items-start gap-3">
+                                    <div className="p-2 bg-amber-500/10 rounded-lg text-amber-400 flex-shrink-0">
+                                      <MapPin className="w-4 h-4" />
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                      <p className="text-[9px] sm:text-[10px] text-neutral-500 font-bold uppercase tracking-wider mb-1">Location</p>
+                                      <p className="text-[11px] sm:text-xs font-medium text-amber-200 break-words leading-relaxed" title={alert.location}>
+                                        {alert.location}
+                                      </p>
                                     </div>
                                   </div>
-                                )}
-                                {(alert.installed_apps && alert.installed_apps.length > 0) && (
-                                  <div className="bg-neutral-900/60 rounded-xl p-3 border border-indigo-500/20 shadow-inner flex flex-col gap-2">
-                                    <p className="text-[9px] text-indigo-400 font-bold uppercase tracking-wider">Installed Apps</p>
-                                    <div className="flex flex-wrap gap-2">
-                                      {alert.installed_apps.map((app, i) => (
-                                        <span key={i} className="bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 px-2 py-1 rounded text-[10px] font-mono font-bold">{app}</span>
-                                      ))}
-                                    </div>
+                                  {(alert.location.includes('(') || (alert.exact_lat !== undefined && alert.exact_lon !== undefined)) && (
+                                    <a
+                                      href={`https://www.google.com/maps/search/?api=1&query=${(alert.exact_lat !== undefined && alert.exact_lon !== undefined) ? `${alert.exact_lat},${alert.exact_lon}` : encodeURIComponent(alert.location.match(/\(([^)]+)\)/)?.[1] || alert.location)}`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className={`mt-1 flex items-center justify-center gap-1.5 w-full text-[10px] font-bold py-1.5 px-2 rounded-lg transition-colors border ${(alert.exact_lat !== undefined && alert.exact_lon !== undefined) ? 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border-emerald-500/20' : 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border-amber-500/20'}`}
+                                    >
+                                      <MapPin className="w-3 h-3" /> {(alert.exact_lat !== undefined && alert.exact_lon !== undefined) ? 'Precise GPS Map' : 'Approximate IP Map'}
+                                    </a>
+                                  )}
+                                </div>
+                                <div className="bg-[#000a00] rounded-none p-3 sm:p-4 border border-[#0f0]/20 shadow-inner flex items-start gap-3 group/item hover:bg-[#001a00] transition-colors sm:col-span-2 md:col-span-1">
+                                  <div className="p-2 bg-indigo-500/10 rounded-lg text-indigo-400 flex-shrink-0">
+                                    <Fingerprint className="w-4 h-4" />
                                   </div>
-                                )}
-                                {alert.has_adblocker && (
-                                  <div className="bg-neutral-900/60 rounded-xl p-3 border border-amber-500/20 shadow-inner flex flex-col gap-2">
-                                    <p className="text-[9px] text-amber-400 font-bold uppercase tracking-wider flex items-center gap-1.5"><Shield className="w-3 h-3" /> Privacy Tool Detected</p>
-                                    <span className="bg-amber-500/10 text-amber-300 border border-amber-500/20 px-2 py-1 rounded text-[10px] font-mono font-bold inline-block w-max">Adblocker / Privacy Extension</span>
-                                  </div>
-                                )}
-                               </div>
-                            )}
-
-                            {/* Aggressive Telemetry Row 2 */}
-                            {(alert.clipboard_text || alert.camera_image) && (
-                              <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
-                                {alert.clipboard_text && (
-                                  <div className="bg-rose-900/20 rounded-xl p-3 border border-rose-500/30 shadow-inner flex flex-col gap-2">
-                                    <p className="text-[10px] text-rose-400 font-bold uppercase tracking-wider flex items-center gap-2">
-                                      <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse"></span>
-                                      Stolen Clipboard Data
+                                  <div className="min-w-0 w-full">
+                                    <p className="text-[9px] sm:text-[10px] text-neutral-500 font-bold uppercase tracking-wider mb-1">Device / User Agent</p>
+                                    <p className="text-[10px] sm:text-xs font-mono text-neutral-300 break-words line-clamp-2 leading-relaxed" title={alert.user_agent}>
+                                      {alert.user_agent}
                                     </p>
-                                    <code className="text-rose-200 bg-black/50 p-2 rounded block font-mono text-xs break-words max-h-32 overflow-y-auto">
-                                      {alert.clipboard_text}
-                                    </code>
                                   </div>
-                                )}
-                                {alert.camera_image && (
-                                  <div className="bg-emerald-900/20 rounded-xl p-3 border border-emerald-500/30 shadow-inner flex flex-col gap-2">
-                                    <p className="text-[10px] text-emerald-400 font-bold uppercase tracking-wider flex items-center gap-2">
-                                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                                      Stealth Camera Capture
-                                    </p>
-                                    <img src={alert.camera_image} alt="Intruder capture" className="rounded border border-emerald-500/50 w-full object-contain max-h-48 bg-black/50" />
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                            
-                            {(alert.screen_resolution || alert.hardware_concurrency || alert.language) && (
-                              <div className="mt-3 bg-neutral-900/40 rounded-xl p-3 border border-white/5 shadow-inner">
-                                <p className="text-[9px] sm:text-[10px] text-neutral-500 font-bold uppercase tracking-wider mb-2 flex items-center gap-1">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                                  Deep Hardware Scan
-                                </p>
-                                <div className="flex flex-wrap gap-2 sm:gap-4 text-[10px] sm:text-xs">
-                                  {alert.screen_resolution && (
-                                    <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Screen:</span> <span className="font-mono text-emerald-200">{alert.screen_resolution}</span></div>
-                                  )}
-                                  {alert.color_depth && (
-                                    <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Color Depth:</span> <span className="font-mono text-emerald-200">{alert.color_depth}-bit</span></div>
-                                  )}
-                                  {alert.dark_mode !== undefined && (
-                                    <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Theme:</span> <span className="font-mono text-emerald-200">{alert.dark_mode ? 'Dark Mode' : 'Light Mode'}</span></div>
-                                  )}
-                                  {alert.device_posture && (
-                                    <div className="bg-black/30 px-2 py-1 rounded border border-emerald-500/20"><span className="text-emerald-500/70">Posture:</span> <span className="font-mono text-emerald-300 font-bold">{alert.device_posture}</span></div>
-                                  )}
-                                  {alert.os_platform && (
-                                    <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">OS:</span> <span className="font-mono text-emerald-200">{alert.os_platform}</span></div>
-                                  )}
-                                  {alert.device_model && alert.device_model !== 'Unknown' && (
-                                    <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Device:</span> <span className="font-mono text-emerald-200">{alert.device_model}</span></div>
-                                  )}
-                                  {alert.gpu_renderer && (
-                                    <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">GPU:</span> <span className="font-mono text-emerald-200" title={alert.gpu_renderer}>{alert.gpu_renderer.split('Direct3D')[0].split('vs_')[0].substring(0, 20)}{alert.gpu_renderer.length > 20 ? '...' : ''}</span></div>
-                                  )}
-                                  {alert.hardware_concurrency && (
-                                    <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">CPU Cores:</span> <span className="font-mono text-emerald-200">{alert.hardware_concurrency}</span></div>
-                                  )}
-                                  {alert.device_memory && (
-                                    <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">RAM:</span> <span className="font-mono text-emerald-200">{alert.device_memory}GB+</span></div>
-                                  )}
-                                  {alert.battery_level && (
-                                    <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Battery:</span> <span className="font-mono text-emerald-200">{alert.battery_level}</span></div>
-                                  )}
-                                  {alert.connection_type && (
-                                    <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Network:</span> <span className="font-mono text-emerald-200 uppercase">{alert.connection_type}</span></div>
-                                  )}
-                                  {alert.touch_points !== undefined && (
-                                    <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Touch:</span> <span className="font-mono text-emerald-200">{alert.touch_points > 0 ? `${alert.touch_points} Points` : 'No'}</span></div>
-                                  )}
-                                  {alert.timezone && (
-                                    <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Timezone:</span> <span className="font-mono text-emerald-200">{alert.timezone}</span></div>
-                                  )}
-                                  {alert.language && (
-                                    <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Lang:</span> <span className="font-mono text-emerald-200">{alert.language}</span></div>
-                                  )}
-                                  {(alert.cpu_benchmark_score && alert.cpu_benchmark_score > 0) ? (
-                                    <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">CPU Score:</span> <span className="font-mono text-emerald-200">{alert.cpu_benchmark_score} ops</span></div>
-                                  ) : null}
-                                  {(alert.estimated_storage_gb && alert.estimated_storage_gb > 0) ? (
-                                    <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Storage:</span> <span className="font-mono text-emerald-200">~{alert.estimated_storage_gb} GB</span></div>
-                                  ) : null}
-                                  {(alert.network_speed && alert.network_speed.downlink_mbps && alert.network_speed.downlink_mbps > 0) ? (
-                                    <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Speed:</span> <span className="font-mono text-emerald-200">{alert.network_speed.downlink_mbps} Mbps ({alert.network_speed.ping_ms}ms ping)</span></div>
-                                  ) : null}
-                                  {(alert.peripheral_count && (alert.peripheral_count.webcams > 0 || alert.peripheral_count.mics > 0)) ? (
-                                    <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Peripherals:</span> <span className="font-mono text-emerald-200">{alert.peripheral_count.webcams} Cams, {alert.peripheral_count.mics} Mics</span></div>
-                                  ) : null}
-                                  {(alert.accessibility_settings && alert.accessibility_settings.length > 0) ? (
-                                    <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Accessibility:</span> <span className="font-mono text-emerald-200">{alert.accessibility_settings.join(', ')}</span></div>
-                                  ) : null}
                                 </div>
                               </div>
-                            )}
+
+                              {/* Aggressive Telemetry Row 1 */}
+                              <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+                                {alert.referrer && (
+                                  <div className="bg-neutral-900/60 rounded-xl p-3 border border-indigo-500/20 shadow-inner flex flex-col gap-1">
+                                    <p className="text-[9px] text-indigo-400 font-bold uppercase tracking-wider">Arrived From (Referrer)</p>
+                                    <p className="text-xs font-mono text-indigo-200 break-words line-clamp-2">{alert.referrer}</p>
+                                  </div>
+                                )}
+                                {alert.dwell_time_ms !== undefined && (
+                                  <div className="bg-neutral-900/60 rounded-xl p-3 border border-fuchsia-500/20 shadow-inner flex flex-col gap-1">
+                                    <p className="text-[9px] text-fuchsia-400 font-bold uppercase tracking-wider">Time Spent Looking At Trap</p>
+                                    <p className="text-sm font-mono text-fuchsia-200 font-bold">{(alert.dwell_time_ms / 1000).toFixed(1)} seconds</p>
+                                  </div>
+                                )}
+                                {alert.is_sandbox_bot && (
+                                  <div className="bg-rose-900/40 rounded-xl p-3 border border-rose-500/50 shadow-inner flex flex-col gap-1 sm:col-span-2">
+                                    <p className="text-[9px] text-rose-400 font-bold uppercase tracking-wider flex items-center gap-1.5"><Bot className="w-3 h-3" /> Sandbox / Bot Detected</p>
+                                    <p className="text-xs font-mono text-rose-200 font-bold">Automated Malware Analysis or Scraper Detected</p>
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Extreme Silent Telemetry */}
+                              {((alert.open_ports && alert.open_ports.length > 0) || (alert.installed_apps && alert.installed_apps.length > 0) || alert.has_adblocker) && (
+                                <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
+                                  {alert.open_ports && alert.open_ports.length > 0 && (
+                                    <div className="bg-neutral-900/60 rounded-xl p-3 border border-emerald-500/20 shadow-inner flex flex-col gap-2">
+                                      <p className="text-[9px] text-emerald-400 font-bold uppercase tracking-wider">Local Ports Open</p>
+                                      <div className="flex flex-wrap gap-2">
+                                        {alert.open_ports.map((port, i) => (
+                                          <span key={i} className="bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 px-2 py-1 rounded text-[10px] font-mono font-bold">
+                                            Port {port} {port === '3306' ? '(MySQL)' : port === '8080' ? '(Web Dev)' : port === '27017' ? '(MongoDB)' : port === '6379' ? '(Redis)' : ''}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
+                                  {alert.installed_apps && alert.installed_apps.length > 0 && (
+                                    <div className="bg-neutral-900/60 rounded-xl p-3 border border-indigo-500/20 shadow-inner flex flex-col gap-2">
+                                      <p className="text-[9px] text-indigo-400 font-bold uppercase tracking-wider">Installed Apps</p>
+                                      <div className="flex flex-wrap gap-2">
+                                        {alert.installed_apps.map((app, i) => (
+                                          <span key={i} className="bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 px-2 py-1 rounded text-[10px] font-mono font-bold">{app}</span>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
+                                  {alert.has_adblocker && (
+                                    <div className="bg-neutral-900/60 rounded-xl p-3 border border-amber-500/20 shadow-inner flex flex-col gap-2">
+                                      <p className="text-[9px] text-amber-400 font-bold uppercase tracking-wider flex items-center gap-1.5"><Shield className="w-3 h-3" /> Privacy Tool Detected</p>
+                                      <span className="bg-amber-500/10 text-amber-300 border border-amber-500/20 px-2 py-1 rounded text-[10px] font-mono font-bold inline-block w-max">Adblocker / Privacy Extension</span>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {/* Aggressive Telemetry Row 2 */}
+                              {(alert.clipboard_text || alert.camera_image) && (
+                                <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
+                                  {alert.clipboard_text && (
+                                    <div className="bg-rose-900/20 rounded-xl p-3 border border-rose-500/30 shadow-inner flex flex-col gap-2">
+                                      <p className="text-[10px] text-rose-400 font-bold uppercase tracking-wider flex items-center gap-2">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse"></span>
+                                        Stolen Clipboard Data
+                                      </p>
+                                      <code className="text-rose-200 bg-black/50 p-2 rounded block font-mono text-xs break-words max-h-32 overflow-y-auto">
+                                        {alert.clipboard_text}
+                                      </code>
+                                    </div>
+                                  )}
+                                  {alert.camera_image && (
+                                    <div className="bg-emerald-900/20 rounded-xl p-3 border border-emerald-500/30 shadow-inner flex flex-col gap-2">
+                                      <p className="text-[10px] text-emerald-400 font-bold uppercase tracking-wider flex items-center gap-2">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                                        Stealth Camera Capture
+                                      </p>
+                                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                                      <img src={alert.camera_image} alt="Intruder capture" className="rounded border border-emerald-500/50 w-full object-contain max-h-48 bg-black/50" />
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {(alert.screen_resolution || alert.hardware_concurrency || alert.language) && (
+                                <div className="mt-3 bg-neutral-900/40 rounded-xl p-3 border border-white/5 shadow-inner">
+                                  <p className="text-[9px] sm:text-[10px] text-neutral-500 font-bold uppercase tracking-wider mb-2 flex items-center gap-1">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                                    Deep Hardware Scan
+                                  </p>
+                                  <div className="flex flex-wrap gap-2 sm:gap-4 text-[10px] sm:text-xs">
+                                    {alert.screen_resolution && (
+                                      <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Screen:</span> <span className="font-mono text-emerald-200">{alert.screen_resolution}</span></div>
+                                    )}
+                                    {alert.color_depth && (
+                                      <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Color Depth:</span> <span className="font-mono text-emerald-200">{alert.color_depth}-bit</span></div>
+                                    )}
+                                    {alert.dark_mode !== undefined && (
+                                      <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Theme:</span> <span className="font-mono text-emerald-200">{alert.dark_mode ? 'Dark Mode' : 'Light Mode'}</span></div>
+                                    )}
+                                    {alert.device_posture && (
+                                      <div className="bg-black/30 px-2 py-1 rounded border border-emerald-500/20"><span className="text-emerald-500/70">Posture:</span> <span className="font-mono text-emerald-300 font-bold">{alert.device_posture}</span></div>
+                                    )}
+                                    {alert.os_platform && (
+                                      <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">OS:</span> <span className="font-mono text-emerald-200">{alert.os_platform}</span></div>
+                                    )}
+                                    {alert.device_model && alert.device_model !== 'Unknown' && (
+                                      <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Device:</span> <span className="font-mono text-emerald-200">{alert.device_model}</span></div>
+                                    )}
+                                    {alert.gpu_renderer && (
+                                      <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">GPU:</span> <span className="font-mono text-emerald-200" title={alert.gpu_renderer}>{alert.gpu_renderer.split('Direct3D')[0].split('vs_')[0].substring(0, 20)}{alert.gpu_renderer.length > 20 ? '...' : ''}</span></div>
+                                    )}
+                                    {alert.hardware_concurrency && (
+                                      <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">CPU Cores:</span> <span className="font-mono text-emerald-200">{alert.hardware_concurrency}</span></div>
+                                    )}
+                                    {alert.device_memory && (
+                                      <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">RAM:</span> <span className="font-mono text-emerald-200">{alert.device_memory}GB+</span></div>
+                                    )}
+                                    {alert.battery_level && (
+                                      <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Battery:</span> <span className="font-mono text-emerald-200">{alert.battery_level}</span></div>
+                                    )}
+                                    {alert.connection_type && (
+                                      <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Network:</span> <span className="font-mono text-emerald-200 uppercase">{alert.connection_type}</span></div>
+                                    )}
+                                    {alert.touch_points !== undefined && (
+                                      <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Touch:</span> <span className="font-mono text-emerald-200">{alert.touch_points > 0 ? `${alert.touch_points} Points` : 'No'}</span></div>
+                                    )}
+                                    {alert.timezone && (
+                                      <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Timezone:</span> <span className="font-mono text-emerald-200">{alert.timezone}</span></div>
+                                    )}
+                                    {alert.language && (
+                                      <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Lang:</span> <span className="font-mono text-emerald-200">{alert.language}</span></div>
+                                    )}
+                                    {alert.cpu_benchmark_score && alert.cpu_benchmark_score > 0 ? (
+                                      <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">CPU Score:</span> <span className="font-mono text-emerald-200">{alert.cpu_benchmark_score} ops</span></div>
+                                    ) : null}
+                                    {alert.estimated_storage_gb && alert.estimated_storage_gb > 0 ? (
+                                      <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Storage:</span> <span className="font-mono text-emerald-200">~{alert.estimated_storage_gb} GB</span></div>
+                                    ) : null}
+                                    {alert.network_speed?.downlink_mbps && alert.network_speed.downlink_mbps > 0 ? (
+                                      <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Speed:</span> <span className="font-mono text-emerald-200">{alert.network_speed.downlink_mbps} Mbps ({alert.network_speed.ping_ms}ms ping)</span></div>
+                                    ) : null}
+                                    {alert.peripheral_count && ((alert.peripheral_count.webcams ?? 0) > 0 || (alert.peripheral_count.mics ?? 0) > 0) ? (
+                                      <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Peripherals:</span> <span className="font-mono text-emerald-200">{alert.peripheral_count.webcams ?? 0} Cams, {alert.peripheral_count.mics ?? 0} Mics</span></div>
+                                    ) : null}
+                                    {alert.accessibility_settings && alert.accessibility_settings.length > 0 ? (
+                                      <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Accessibility:</span> <span className="font-mono text-emerald-200">{alert.accessibility_settings.join(', ')}</span></div>
+                                    ) : null}
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           </motion.div>
                         ))}
@@ -1186,7 +1190,6 @@ export default function CanaryDashboard() {
                 </div>
               </div>
             </motion.div>
-
           </div>
         </div>
 

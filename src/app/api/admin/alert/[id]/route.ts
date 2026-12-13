@@ -1,29 +1,43 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { updateAlertDetails, getAlerts } from '@/lib/storage';
+import { getAuthenticatedUserId } from '@/lib/auth';
+import { updateAlertDetails, Alert } from '@/lib/storage';
 
 export const dynamic = 'force-dynamic';
+
+const VALID_STATUSES = new Set(['new', 'investigating', 'resolved']);
 
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const userId = request.headers.get('x-user-id');
+    const userId = await getAuthenticatedUserId();
     if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-    const resolvedParams = await params;
-    const alertId = resolvedParams.id;
-
+    const { id: alertId } = await params;
     const body = await request.json();
-    const { status, notes } = body;
+    const { status, notes, token_name } = body || {};
 
-    await updateAlertDetails(alertId, { status, notes });
+    const updates: Partial<Alert> = {};
+    if (status !== undefined) {
+      if (!VALID_STATUSES.has(status)) {
+        return NextResponse.json({ error: 'Invalid status' }, { status: 400 });
+      }
+      updates.status = status;
+    }
+    if (notes !== undefined) {
+      updates.notes = String(notes);
+    }
+    if (typeof token_name === 'string' && token_name.trim()) {
+      updates.token_name = token_name.trim();
+    }
 
-    const alerts = await getAlerts(userId);
-    const updatedAlert = alerts.find(a => a.id === alertId);
-
+    const updatedAlert = await updateAlertDetails(alertId, updates, {
+      notify: false,
+      expectedUserId: userId,
+    });
     if (!updatedAlert) {
-      return NextResponse.json({ success: true, id: alertId, status, notes });
+      return NextResponse.json({ error: 'Alert not found' }, { status: 404 });
     }
 
     return NextResponse.json(updatedAlert);

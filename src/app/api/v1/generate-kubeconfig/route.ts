@@ -1,16 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { parseDecoyRequest } from '@/lib/generator';
 
 export async function POST(request: NextRequest) {
   try {
-    const { token_id, host, token_name } = await request.json();
-    if (!token_id || !host) return NextResponse.json({ error: 'Missing params' }, { status: 400 });
+    const parsed = await parseDecoyRequest(request, 'kubeconfig');
+    if (!parsed.ok) return parsed.response;
 
-    const canaryUrl = `${host}/file/${token_id}`;
-    
     const kubeContent = `apiVersion: v1
 clusters:
 - cluster:
-    server: ${canaryUrl}
+    server: ${parsed.data.canaryUrl}
   name: production-cluster
 contexts:
 - context:
@@ -30,7 +29,7 @@ users:
       status: 200,
       headers: {
         'Content-Type': 'application/x-yaml',
-        'Content-Disposition': `attachment; filename="${token_name || 'kubeconfig'}.yaml"`,
+        'Content-Disposition': `attachment; filename="${parsed.data.safeFilename}.yaml"`,
       },
     });
   } catch (err) {

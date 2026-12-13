@@ -13,7 +13,7 @@ export default function ThreatMap({ alerts }: { alerts: Alert[] }) {
     let isExact = true;
     
     // Fallback to parsed location string if exact coords not present
-    if (!lat || !lon) {
+    if (lat === undefined || lat === null || lon === undefined || lon === null) {
       isExact = false;
       if (alert.location) {
         const match = alert.location.match(/\(([-0-9.]+),\s*([-0-9.]+)\)/);
@@ -24,7 +24,7 @@ export default function ThreatMap({ alerts }: { alerts: Alert[] }) {
       }
     }
     
-    if (lat && lon && !isNaN(lat) && !isNaN(lon)) {
+    if (lat !== undefined && lat !== null && lon !== undefined && lon !== null && !isNaN(lat) && !isNaN(lon)) {
       return { coordinates: [lon, lat] as [number, number], name: alert.location, isExact };
     }
     return null;

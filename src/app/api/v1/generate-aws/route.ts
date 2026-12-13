@@ -1,19 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { parseDecoyRequest } from '@/lib/generator';
 
 export async function POST(request: NextRequest) {
   try {
-    const { token_id, host } = await request.json();
-    if (!token_id || !host) return NextResponse.json({ error: 'Missing params' }, { status: 400 });
+    const parsed = await parseDecoyRequest(request, 'credentials');
+    if (!parsed.ok) return parsed.response;
 
-    const canaryUrl = `${host}/file/${token_id}`;
-    
     const awsContent = `[default]
 aws_access_key_id = AKIAIOSFODNN7EXAMPLE
 aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
 
 [production]
 aws_access_key_id = AKIAHONEYTOKENEXAMPLE
-aws_secret_access_key = ${canaryUrl}
+aws_secret_access_key = ${parsed.data.canaryUrl}
 region = us-east-1
 `;
 
@@ -21,7 +20,7 @@ region = us-east-1
       status: 200,
       headers: {
         'Content-Type': 'text/plain',
-        'Content-Disposition': `attachment; filename="credentials"`,
+        'Content-Disposition': 'attachment; filename="credentials"',
       },
     });
   } catch (err) {

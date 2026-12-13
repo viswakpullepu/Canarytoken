@@ -1,17 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
+import { parseDecoyRequest } from '@/lib/generator';
 
 export async function POST(request: NextRequest) {
   try {
-    const { token_id, host, token_name } = await request.json();
-    if (!token_id || !host) return NextResponse.json({ error: 'Missing params' }, { status: 400 });
+    const parsed = await parseDecoyRequest(request, 'confidential');
+    if (!parsed.ok) return parsed.response;
 
     const pdfDoc = await PDFDocument.create();
     const page = pdfDoc.addPage([600, 400]);
-    
+
     const helveticaFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
     const textFont = await pdfDoc.embedFont(StandardFonts.Helvetica);
-    
+
     page.drawText('CONFIDENTIAL DOCUMENT', {
       x: 50,
       y: 350,
@@ -36,9 +37,6 @@ export async function POST(request: NextRequest) {
       color: rgb(0, 0, 0),
     });
 
-    const canaryUrl = `${host}/file/${token_id}`;
-    
-    // Draw button background
     page.drawRectangle({
       x: 50,
       y: 200,
@@ -47,7 +45,6 @@ export async function POST(request: NextRequest) {
       color: rgb(0.1, 0.4, 0.8),
     });
 
-    // Draw button text
     page.drawText('Click to Decrypt File', {
       x: 75,
       y: 215,
@@ -56,7 +53,6 @@ export async function POST(request: NextRequest) {
       color: rgb(1, 1, 1),
     });
 
-    // Create invisible link over the button
     const linkAnnotation = pdfDoc.context.obj({
       Type: 'Annot',
       Subtype: 'Link',
@@ -65,7 +61,7 @@ export async function POST(request: NextRequest) {
       A: {
         Type: 'Action',
         S: 'URI',
-        URI: canaryUrl,
+        URI: parsed.data.canaryUrl,
       },
     });
 
@@ -81,7 +77,7 @@ export async function POST(request: NextRequest) {
       status: 200,
       headers: {
         'Content-Type': 'application/pdf',
-        'Content-Disposition': `attachment; filename="${token_name || 'confidential'}.pdf"`,
+        'Content-Disposition': `attachment; filename="${parsed.data.safeFilename}.pdf"`,
       },
     });
   } catch (err) {
