@@ -25,6 +25,7 @@ export const metadata: Metadata = {
   creator: 'Vishwak Pullepu',
   alternates: { canonical: `${SITE_URL}/` },
   robots: { index: true, follow: true },
+  verification: { google: 'WabVCi-sAdi9wF72pNg7aBLPgO6DxzBkvD0X7gJLXXc' },
   openGraph: {
     type: 'website',
     url: `${SITE_URL}/`,
