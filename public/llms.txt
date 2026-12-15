@@ -1,0 +1,8 @@
+# Canarytoken Generator
+
+> Active defense deception engineering and honeytoken generator built by Vishwak Pullepu (Viswak Pullepu / Vishwak Naidu).
+
+## Links
+- [Live App](https://canarytoken.vercel.app/): Generate honeytokens and monitor trigger events for early breach detection.
+- [Source Code](https://github.com/viswakpullepu/Canarytoken): Public GitHub repository.
+- [Author Portfolio](https://www.vishwak.tech/): Vishwak Pullepu official portfolio hub.
