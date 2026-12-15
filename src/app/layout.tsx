@@ -94,8 +94,30 @@ export default function RootLayout({
       <body className={`${hackerFont.className} antialiased`}>
         <div className="scanlines"></div>
         <div className="matrix-bg"></div>
-        <div className="relative z-10 min-h-screen">
-          <Providers>{children}</Providers>
+        <div className="relative z-10 min-h-screen flex flex-col">
+          <div className="flex-1">
+            <Providers>{children}</Providers>
+          </div>
+          <footer className="border-t border-white/10 py-4 px-4 text-center text-xs text-slate-400">
+            Made with love by{' '}
+            <a
+              href="https://www.vishwak.tech/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-emerald-400 hover:underline font-medium"
+            >
+              Vishwak Pullepu (Vishwak Naidu)
+            </a>{' '}
+            ·{' '}
+            <a
+              href="https://www.vishwak.tech/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-white hover:underline"
+            >
+              vishwak.tech
+            </a>
+          </footer>
         </div>
         <noscript>
           <main className="mx-auto max-w-2xl p-6">
