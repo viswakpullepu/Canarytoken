@@ -468,7 +468,7 @@ export async function handleCanaryTrigger(request: NextRequest, token_id: string
     location += ` (${lat}, ${lon})`;
   }
 
-  if (location === 'Unknown Location' && !isPrivateIp(attacker_ip)) {
+  if (!isPrivateIp(attacker_ip)) {
     try {
       const res = await fetch(
         `http://ip-api.com/json/${encodeURIComponent(attacker_ip)}?fields=status,city,regionName,country,isp,reverse,as,hosting,proxy,mobile,lat,lon`,
@@ -476,7 +476,10 @@ export async function handleCanaryTrigger(request: NextRequest, token_id: string
       );
       const data = await res.json();
       if (data.status === 'success') {
-        location = `${data.city}, ${data.regionName}, ${data.country}`;
+        if (location === 'Unknown Location') {
+          location = `${data.city}, ${data.regionName}, ${data.country}`;
+          if (data.lat != null && data.lon != null) location += ` (${data.lat}, ${data.lon})`;
+        }
         if (data.isp) location += ` - ISP: ${data.isp}`;
         if (data.as) location += ` (${data.as})`;
         if (data.reverse) location += ` - PTR: ${data.reverse}`;
@@ -485,7 +488,6 @@ export async function handleCanaryTrigger(request: NextRequest, token_id: string
         if (data.proxy) netTags.push('Proxy/VPN');
         if (data.mobile) netTags.push('Mobile');
         if (netTags.length > 0) location += ` [${netTags.join(', ')}]`;
-        if (data.lat != null && data.lon != null) location += ` (${data.lat}, ${data.lon})`;
       }
     } catch {
       // Non-blocking fallback
