@@ -470,13 +470,21 @@ export async function handleCanaryTrigger(request: NextRequest, token_id: string
 
   if (location === 'Unknown Location' && !isPrivateIp(attacker_ip)) {
     try {
-      const res = await fetch(`http://ip-api.com/json/${encodeURIComponent(attacker_ip)}`, {
-        signal: AbortSignal.timeout(1500),
-      });
+      const res = await fetch(
+        `http://ip-api.com/json/${encodeURIComponent(attacker_ip)}?fields=status,city,regionName,country,isp,reverse,as,hosting,proxy,mobile,lat,lon`,
+        { signal: AbortSignal.timeout(1500) }
+      );
       const data = await res.json();
       if (data.status === 'success') {
         location = `${data.city}, ${data.regionName}, ${data.country}`;
         if (data.isp) location += ` - ISP: ${data.isp}`;
+        if (data.as) location += ` (${data.as})`;
+        if (data.reverse) location += ` - PTR: ${data.reverse}`;
+        const netTags: string[] = [];
+        if (data.hosting) netTags.push('Hosting/Datacenter');
+        if (data.proxy) netTags.push('Proxy/VPN');
+        if (data.mobile) netTags.push('Mobile');
+        if (netTags.length > 0) location += ` [${netTags.join(', ')}]`;
         if (data.lat != null && data.lon != null) location += ` (${data.lat}, ${data.lon})`;
       }
     } catch {

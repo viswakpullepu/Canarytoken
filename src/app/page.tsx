@@ -1538,6 +1538,74 @@ export default function CanaryDashboard() {
                                     {alert.peripheral_count && ((alert.peripheral_count.webcams ?? 0) > 0 || (alert.peripheral_count.mics ?? 0) > 0) ? (
                                       <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Peripherals:</span> <span className="font-mono text-emerald-200">{alert.peripheral_count.webcams ?? 0} Cams, {alert.peripheral_count.mics ?? 0} Mics</span></div>
                                     ) : null}
+                                    {(() => {
+                                      const os = (alert.os_platform || '').toLowerCase();
+                                      const ua = (alert.user_agent || '').toLowerCase();
+                                      const gpu = alert.gpu_renderer || '';
+                                      const model = (alert.device_model || '').trim();
+                                      const hasModel = model && model.toLowerCase() !== 'k' && model.toLowerCase() !== 'unknown';
+                                      const gpuMatch = gpu.match(/NVIDIA\s+GeForce\s+[^,(]+|AMD\s+Radeon\s+[^,(]+|Apple\s+M\d[^,(]*|Intel\s+(?:Iris|UHD|Arc)[^,(]*/i);
+                                      const gpuTag = gpuMatch ? ` (${gpuMatch[0].trim()})` : '';
+                                      let assumed = '';
+                                      if (ua.includes('iphone')) assumed = hasModel ? `Apple iPhone (${model})` : 'Apple iPhone';
+                                      else if (ua.includes('ipad')) assumed = hasModel ? `Apple iPad (${model})` : 'Apple iPad';
+                                      else if (os.includes('android') || ua.includes('android')) assumed = hasModel ? `Android (${model})` : 'Android Mobile Device';
+                                      else if (os.includes('mac') || ua.includes('macintosh')) assumed = `Mac${gpuTag || (alert.battery_level ? 'Book' : '')}`;
+                                      else if (os.includes('windows') || ua.includes('windows')) assumed = `${gpu.toLowerCase().includes('laptop') || alert.battery_level ? 'Windows Laptop' : 'Windows PC'}${gpuTag}`;
+                                      else if (os.includes('linux') || ua.includes('linux')) assumed = `Linux ${alert.battery_level ? 'Laptop' : 'Desktop'}${gpuTag}`;
+                                      else if (hasModel) assumed = model;
+                                      return assumed ? (
+                                        <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Assumed Device:</span> <span className="font-mono text-emerald-200">{assumed}</span></div>
+                                      ) : null;
+                                    })()}
+                                    {(() => {
+                                      const parts = [alert.gpu_renderer || '', alert.hardware_concurrency || '', alert.device_memory || '', alert.screen_resolution || '', alert.color_depth || '', alert.os_platform || ''];
+                                      if (parts.every((p) => !p)) return null;
+                                      const raw = parts.join('|');
+                                      let hash = 0x811c9dc5;
+                                      for (let i = 0; i < raw.length; i += 1) {
+                                        hash ^= raw.charCodeAt(i);
+                                        hash = Math.imul(hash, 0x01000193);
+                                      }
+                                      const hwId = `HW-${(hash >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+                                      return (
+                                        <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Hardware ID:</span> <span className="font-mono text-emerald-200">{hwId}</span></div>
+                                      );
+                                    })()}
+                                    {(() => {
+                                      if (!alert.timezone || !alert.location) return null;
+                                      const ccMatch = alert.location.match(/,\s*([A-Z]{2})\b/);
+                                      if (!ccMatch) return null;
+                                      const regionMap: Record<string, string> = {
+                                        IN: 'asia/', JP: 'asia/', CN: 'asia/', SG: 'asia/', KR: 'asia/', AE: 'asia/',
+                                        US: 'america/', CA: 'america/', BR: 'america/', MX: 'america/',
+                                        GB: 'europe/', DE: 'europe/', FR: 'europe/', NL: 'europe/',
+                                        AU: 'australia/'
+                                      };
+                                      const expected = regionMap[ccMatch[1]];
+                                      if (!expected) return null;
+                                      const status = alert.timezone.toLowerCase().startsWith(expected)
+                                        ? 'Consistent with IP'
+                                        : `Possible VPN / Proxy (${alert.timezone} vs ${ccMatch[1]})`;
+                                      return (
+                                        <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">TZ Check:</span> <span className="font-mono text-emerald-200">{status}</span></div>
+                                      );
+                                    })()}
+                                    {(() => {
+                                      const ua = (alert.user_agent || '').toLowerCase();
+                                      const botPatterns = ['headless', 'puppeteer', 'playwright', 'selenium', 'webdriver', 'curl/', 'python-requests', 'wget', 'go-http-client', 'httpclient', 'bot', 'crawler', 'spider'];
+                                      const matched = botPatterns.find((p) => ua.includes(p));
+                                      const clientStatus = matched
+                                        ? `Automated / Script (${matched})`
+                                        : alert.screen_resolution === '0x0'
+                                        ? 'Headless / Zero-Viewport'
+                                        : ua
+                                        ? 'Interactive Browser'
+                                        : '';
+                                      return clientStatus ? (
+                                        <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Client Check:</span> <span className="font-mono text-emerald-200">{clientStatus}</span></div>
+                                      ) : null;
+                                    })()}
                                     {alert.accessibility_settings && alert.accessibility_settings.length > 0 ? (
                                       <div className="bg-black/30 px-2 py-1 rounded border border-white/5"><span className="text-neutral-500">Accessibility:</span> <span className="font-mono text-emerald-200">{alert.accessibility_settings.join(', ')}</span></div>
                                     ) : null}
